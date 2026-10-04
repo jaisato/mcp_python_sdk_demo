@@ -1,7 +1,7 @@
 """El gateway no debe responder 200 cuando la herramienta MCP ha fallado."""
 from fastapi.testclient import TestClient
 
-import app.api as api
+from app import api
 
 client = TestClient(api.app)
 
