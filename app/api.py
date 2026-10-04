@@ -1,10 +1,14 @@
 from __future__ import annotations
+
+import json
+import os
+from typing import Literal
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
-from typing import Literal
+
 from app.client.mcp_stdio_client import call_tool_sync
-import json, os
 
 app=FastAPI(title='MCP Demo Gateway', version='1.0.0')
 

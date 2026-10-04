@@ -1,15 +1,18 @@
 from __future__ import annotations
-import base64, os, subprocess, tempfile, pathlib, shutil
+
+import base64
+import pathlib
 from typing import Literal
 from uuid import uuid4
-from markdownify import markdownify as md
+
 import markdown
 from bs4 import BeautifulSoup
 from docx import Document
 from docx.shared import Pt
+from markdownify import markdownify as md
 from reportlab.lib.pagesizes import A4
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 OutputFormat = Literal['markdown','html','docx','pdf']
 

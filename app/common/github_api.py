@@ -1,5 +1,9 @@
 from __future__ import annotations
-import os, re, httpx
+
+import os
+import re
+
+import httpx
 
 GITHUB_API='https://api.github.com'
 

@@ -1,8 +1,11 @@
 from __future__ import annotations
+
 import json
+
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from mcp.types import TextContent, Tool
+
 from app.common.document_converter import convert_document
 
 server = Server('document-converter-python-sdk')
@@ -22,4 +25,5 @@ async def main():
         await server.run(streams[0], streams[1], server.create_initialization_options())
 
 if __name__ == '__main__':
-    import asyncio; asyncio.run(main())
+    import asyncio
+    asyncio.run(main())

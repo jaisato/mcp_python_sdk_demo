@@ -1,9 +1,14 @@
 from __future__ import annotations
+
 import json
+
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
-from app.common.github_api import repo_summary as _repo_summary, repo_latest_commits as _repo_latest_commits, search_repositories as _search_repositories
+from mcp.types import TextContent, Tool
+
+from app.common.github_api import repo_latest_commits as _repo_latest_commits
+from app.common.github_api import repo_summary as _repo_summary
+from app.common.github_api import search_repositories as _search_repositories
 
 server = Server('github-api-python-sdk')
 
@@ -28,4 +33,5 @@ async def main():
         await server.run(streams[0], streams[1], server.create_initialization_options())
 
 if __name__ == '__main__':
-    import asyncio; asyncio.run(main())
+    import asyncio
+    asyncio.run(main())
