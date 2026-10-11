@@ -1,0 +1,106 @@
+name: Deploy (entorno)
+
+# Workflow reutilizable: despliega una imagen en un GitHub Environment (staging o production) por SSH.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      image:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Desplegar
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    steps:
+      - name: Comprobar configuración del entorno
+        id: config
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          DOMAIN: ${{ vars.DOMAIN }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          if [ -n "$SSH_HOST" ] && [ -n "$SSH_USER" ] && [ -n "$SSH_PRIVATE_KEY" ] && [ -n "$SSH_KNOWN_HOSTS" ] && [ -n "$DOMAIN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::El entorno '${TARGET}' no tiene SSH_HOST/SSH_USER/SSH_PRIVATE_KEY/SSH_KNOWN_HOSTS y la variable DOMAIN: no se despliega (ver docs/deploy.md)."
+          fi
+
+      - name: Obtener código
+        if: steps.config.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validar imagen
+        if: steps.config.outputs.ready == 'true'
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          if ! printf '%s' "$IMAGE" | grep -Eq '^ghcr\.io/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'; then
+            echo "::error::Referencia de imagen no válida: $IMAGE"
+            exit 1
+          fi
+
+      - name: Cargar clave SSH
+        if: steps.config.outputs.ready == 'true'
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Configurar known_hosts
+        if: steps.config.outputs.ready == 'true'
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Copiar artefactos de despliegue
+        if: steps.config.outputs.ready == 'true'
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          scp deploy/compose.prod.yaml deploy/Caddyfile "$SSH_USER@$SSH_HOST:/opt/depsentinel/"
+          scp deploy/scripts/deploy.sh deploy/scripts/rollback.sh "$SSH_USER@$SSH_HOST:/opt/depsentinel/"
+          scp -r deploy/backup "$SSH_USER@$SSH_HOST:/opt/depsentinel/"
+          ssh "$SSH_USER@$SSH_HOST" "chmod +x /opt/depsentinel/deploy.sh /opt/depsentinel/rollback.sh /opt/depsentinel/backup/*.sh"
+
+      - name: Ejecutar despliegue remoto (con rollback automático)
+        if: steps.config.outputs.ready == 'true'
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          # La expansión de $IMAGE en el cliente es intencionada: la referencia ya se validó arriba.
+          # shellcheck disable=SC2029
+          ssh "$SSH_USER@$SSH_HOST" "cd /opt/depsentinel && ./deploy.sh '$IMAGE'"
+
+      - name: Smoke público
+        if: steps.config.outputs.ready == 'true'
+        env:
+          DOMAIN: ${{ vars.DOMAIN }}
+        run: |
+          for intento in $(seq 1 12); do
+            if curl -fsS "https://${DOMAIN}/readyz"; then
+              exit 0
+            fi
+            echo "Intento ${intento}/12 sin éxito; reintentando..."
+            sleep 10
+          done
+          exit 1

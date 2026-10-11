@@ -1,0 +1,91 @@
+name: Deploy
+
+# Staging se despliega solo tras publicar la imagen de main; production requiere aprobación (GitHub Environment
+# "production" con revisores obligatorios). Si un entorno no tiene sus secretos SSH, el job lo indica y no hace
+# nada (el workflow termina en verde): ver docs/deploy.md.
+on:
+  workflow_run:
+    workflows:
+      - Release
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Entorno de destino
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+      image:
+        description: Imagen completa (por defecto, la de main en el commit actual)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.event.inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolver imagen
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      target: ${{ steps.image.outputs.target }}
+    steps:
+      - name: Resolver y validar la referencia de imagen
+        id: image
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          CURRENT_SHA: ${{ github.sha }}
+          IMAGE_INPUT: ${{ github.event.inputs.image }}
+          TARGET_INPUT: ${{ github.event.inputs.environment }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          repo="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            image="ghcr.io/${repo}:sha-${RUN_SHA:0:7}"
+            target="staging"
+          else
+            image="${IMAGE_INPUT:-ghcr.io/${repo}:sha-${CURRENT_SHA:0:7}}"
+            target="$TARGET_INPUT"
+          fi
+          # Evita inyección de comandos: solo referencias de GHCR bien formadas.
+          if ! printf '%s' "$image" | grep -Eq '^ghcr\.io/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'; then
+            echo "::error::Referencia de imagen no válida: $image"
+            exit 1
+          fi
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "target=${target}" >> "$GITHUB_OUTPUT"
+          echo "Imagen: ${image} -> ${target}" >> "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    name: Desplegar en staging
+    needs: resolve
+    if: needs.resolve.outputs.target == 'staging' || github.event_name == 'workflow_run'
+    uses: ./.github/workflows/deploy-environment.yml
+    with:
+      environment: staging
+      image: ${{ needs.resolve.outputs.image }}
+    secrets: inherit
+
+  production:
+    name: Desplegar en production
+    needs:
+      - resolve
+    if: needs.resolve.outputs.target == 'production'
+    uses: ./.github/workflows/deploy-environment.yml
+    with:
+      environment: production
+      image: ${{ needs.resolve.outputs.image }}
+    secrets: inherit
