@@ -1,0 +1,61 @@
+<header>
+  <p class="eyebrow">Informe DepSentinel</p>
+  <h1>{{ r.target_label }}</h1>
+  <p class="verdict verdict-{{ r.verdict }}">Veredicto: <strong>{{ r.verdict | upper }}</strong> · riesgo {{ r.risk_score }}/100 (nota {{ r.risk_grade }})</p>
+</header>
+<section>
+  <table class="facts">
+    <tr><th>Política</th><td><code>{{ r.policy }}</code></td></tr>
+    <tr><th>Estado</th><td>{{ r.status_label }}</td></tr>
+    <tr><th>Fecha</th><td>{{ r.created_at }}</td></tr>
+    {% if r.commit %}<tr><th>Commit</th><td><code>{{ r.commit }}</code></td></tr>{% endif %}
+    <tr><th>Paquetes auditados</th><td>{{ r.package_count }} ({{ r.vulnerable_count }} con vulnerabilidades)</td></tr>
+    <tr><th>Vulnerabilidades</th><td>{{ r.counts.critical }} críticas · {{ r.counts.high }} altas · {{ r.counts.medium }} medias · {{ r.counts.low }} bajas · {{ r.counts.unknown }} sin severidad</td></tr>
+    <tr><th>Dependencias de desarrollo</th><td>{{ "incluidas" if r.include_dev else "excluidas" }}</td></tr>
+  </table>
+  <p class="note">Los resúmenes de vulnerabilidades y licencias proceden de OSV.dev y deps.dev (datos de terceros).</p>
+</section>
+{% if r.warnings %}
+<section>
+  <h2>Avisos</h2>
+  <ul>{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+<section>
+  <h2>Hallazgos ({{ r.findings | length }})</h2>
+  {% if r.findings %}
+  <table>
+    <thead><tr><th>Acción</th><th>Severidad</th><th>Hallazgo</th><th>Detalle</th><th>Corregida en</th></tr></thead>
+    <tbody>
+    {% for f in r.findings %}
+      <tr class="action-{{ f.action }}">
+        <td>{{ f.action | upper }}{% if f.waived %}<br><em>exonerado</em>{% endif %}</td>
+        <td class="sev sev-{{ f.severity }}">{{ f.severity }}</td>
+        <td>{{ f.title }}</td>
+        <td>{{ f.detail | truncate(400) }}{% if f.waived %}<br><em>Excepción: {{ f.waived_reason }}</em>{% endif %}</td>
+        <td>{{ f.fixed }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>No hay hallazgos.</p>{% endif %}
+</section>
+<section>
+  <h2>Manifiestos analizados</h2>
+  {% if r.manifests %}
+  <table>
+    <thead><tr><th>Fichero</th><th>Ecosistema</th><th>Tipo</th><th>Dependencias</th></tr></thead>
+    <tbody>{% for m in r.manifests %}<tr><td><code>{{ m.path }}</code></td><td>{{ m.ecosystem }}</td><td>{{ m.kind }}</td><td>{{ m.dependency_count }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p>No se encontraron manifiestos soportados.</p>{% endif %}
+</section>
+{% if r.vulnerable_packages %}
+<section>
+  <h2>Paquetes vulnerables</h2>
+  <table>
+    <thead><tr><th>Paquete</th><th>Versión</th><th>Directa</th><th>Vulnerabilidades</th><th>Licencia</th></tr></thead>
+    <tbody>{% for p in r.vulnerable_packages %}<tr><td>{{ p.name }} ({{ p.ecosystem }})</td><td>{{ p.version }}</td><td>{{ "sí" if p.direct else "no" }}</td><td>{{ p.vulnerabilities }}</td><td>{{ p.license }}</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+{% endif %}
+<footer>Generado por DepSentinel {{ r.product_version }} · auditoría <code>{{ r.id }}</code></footer>

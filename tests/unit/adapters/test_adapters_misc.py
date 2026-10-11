@@ -1,0 +1,300 @@
+from __future__ import annotations
+
+import io
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import httpx2
+import pytest
+from docx import Document
+from pypdf import PdfReader
+from syrupy.assertion import SnapshotAssertion
+
+from depsentinel.adapters.cache import CachedLicenseSource, CachedVulnerabilitySource, MemoryCache
+from depsentinel.adapters.http import Retrier, build_client
+from depsentinel.adapters.notify.channels import ChannelNotifier, alert_payload, sign, slack_payload
+from depsentinel.adapters.notify.ssrf import UrlGuard, system_resolver
+from depsentinel.adapters.policies.codec import YamlPolicyCodec, load_builtin_policies
+from depsentinel.adapters.rendering.renderer import JinjaReportRenderer, md_escape
+from depsentinel.adapters.schedule import CronScheduleCalculator
+from depsentinel.adapters.telemetry import PrometheusTelemetry
+from depsentinel.application.errors import InvalidInput, UpstreamError
+from depsentinel.application.ports import ReportFormat
+from depsentinel.domain.errors import InvalidPolicy, InvalidSchedule
+from depsentinel.domain.model import (
+    Action,
+    Audit,
+    AuditStatus,
+    Ecosystem,
+    FindingKind,
+    ManifestInfo,
+    ManifestKind,
+    PackageRef,
+    RiskScore,
+    Verdict,
+)
+from depsentinel.domain.severity import Severity
+from depsentinel.domain.watch import Alert, Channel, ChannelKind
+from depsentinel.observability import ALERT_DELIVERIES, AUDITS, WATCH_RUNS
+from tests.factories import assessment, audit, finding, pkg, vuln
+from tests.stubs.fakes import FakeLicenseSource, FakeVulnerabilitySource
+
+NOW = datetime(2026, 10, 1, 8, 0, tzinfo=UTC)
+RENDERER = JinjaReportRenderer(product_version="2.0.0")
+
+
+def sample_audit() -> Audit:
+    jinja = pkg("jinja2", "2.10")
+    evil = vuln(
+        "GHSA-462w-v97r-4m45",
+        Severity.HIGH,
+        aliases=("CVE-2019-10906",),
+        fixed=("2.10.1",),
+        summary="Escape | <script>alert(1)</script> [link](http://evil) `code`",
+    )
+    base = audit(
+        "11111111-2222-4333-8444-555555555555",
+        findings=(
+            replace(finding(package=jinja, vulnerability_id=evil.id), detail=evil.summary),
+            finding(FindingKind.LICENSE_UNKNOWN, Action.WARN, Severity.NONE, jinja, None),
+            finding(package=pkg("six", "1.0"), vulnerability_id="X-1", action=Action.INFO, waived_reason="aceptado"),
+        ),
+        packages=(assessment(jinja, evil, license=None), assessment(pkg("six", "1.0"))),
+        verdict=Verdict.FAIL,
+        status=AuditStatus.DEGRADED,
+    )
+    return replace(
+        base,
+        risk=RiskScore(62, "D"),
+        manifests=(ManifestInfo("requirements.txt", Ecosystem.PYPI, ManifestKind.LOCKFILE, 2),),
+        warnings=("Licencias no disponibles (deps.dev: caído); no se han evaluado.",),
+    )
+
+
+# --------------------------------------------------------------------------- informes
+
+
+def test_markdown_report_snapshot(snapshot: SnapshotAssertion) -> None:
+    assert RENDERER.markdown(sample_audit()) == snapshot
+
+
+def test_markdown_escapes_third_party_text() -> None:
+    text = RENDERER.markdown(sample_audit())
+    assert "<script>" not in text and "\\<script\\>" in text
+    assert "\\[link\\]" in text and "\\|" in text
+    assert md_escape("a" * 600).endswith("…")
+    assert md_escape(None) == ""
+
+
+def test_html_report_is_sanitized() -> None:
+    html = RENDERER.html(sample_audit())
+    assert html.startswith("<!doctype html>")
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    assert 'class="verdict verdict-fail"' in html
+    assert "exonerado" in html and "parcial" in html
+
+
+async def test_binary_and_structured_formats() -> None:
+    report = sample_audit()
+    pdf = await RENDERER.render(report, ReportFormat.PDF)
+    assert pdf.content.startswith(b"%PDF") and pdf.media_type == "application/pdf"
+    text = "".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.content)).pages)
+    assert "acme/webapp" in text and "GHSA-462w-v97r-4m45" in text
+
+    docx = await RENDERER.render(report, ReportFormat.DOCX)
+    document = Document(io.BytesIO(docx.content))
+    assert document.paragraphs[0].text.startswith("Informe DepSentinel")
+    assert docx.filename == "depsentinel-acme-webapp-11111111.docx"
+
+    data = json.loads((await RENDERER.render(report, ReportFormat.JSON)).content)
+    assert data["verdict"] == "fail" and data["vulnerabilities"]["high"] == 1
+
+    md = await RENDERER.render(report, ReportFormat.MARKDOWN)
+    html = await RENDERER.render(report, ReportFormat.HTML)
+    assert md.filename.endswith(".md") and html.media_type.startswith("text/html")
+
+
+async def test_cyclonedx_sbom() -> None:
+    report = sample_audit()
+    lodash = PackageRef(Ecosystem.NPM, "@scope/lodash", "4.17.15")
+    v4 = replace(vuln("V4-1", Severity.CRITICAL), cvss_vector="CVSS:4.0/AV:N", cwe_ids=("CWE-79", "NVD-CWE-Other"))
+    v3 = replace(vuln("V3-1"), cvss_vector="CVSS:3.0/AV:N", cvss_score=7.5, published=NOW)
+    report = replace(report, packages=(*report.packages, assessment(lodash, v4, v3, dev=True)))
+    sbom = json.loads((await RENDERER.render(report, ReportFormat.CYCLONEDX)).content)
+    assert sbom["bomFormat"] == "CycloneDX" and sbom["specVersion"] == "1.6"
+    refs = {c["purl"]: c for c in sbom["components"]}
+    assert refs["pkg:npm/%40scope/lodash@4.17.15"]["scope"] == "optional"
+    assert "licenses" not in refs["pkg:pypi/jinja2@2.10"]
+    vulns = {v["id"]: v for v in sbom["vulnerabilities"]}
+    assert vulns["V4-1"]["ratings"][0]["method"] == "CVSSv4" and vulns["V4-1"]["cwes"] == [79]
+    assert vulns["V3-1"]["ratings"][0] == {
+        "severity": "high",
+        "score": 7.5,
+        "vector": "CVSS:3.0/AV:N",
+        "method": "CVSSv3",
+    }
+    assert vulns["GHSA-462w-v97r-4m45"]["recommendation"].endswith("2.10.1")
+    assert sbom["metadata"]["component"]["version"] == "a" * 40
+
+
+# --------------------------------------------------------------------------- caché
+
+
+async def test_memory_cache_expiry_and_eviction() -> None:
+    now = [0.0]
+    cache = MemoryCache(max_items=2, clock=lambda: now[0])
+    await cache.set_many({"a": 1, "b": 2}, ttl_seconds=10)
+    await cache.set_many({"c": 3}, ttl_seconds=10)
+    assert await cache.get_many(["a", "b", "c"]) == {"b": 2, "c": 3}
+    now[0] = 11
+    assert await cache.get_many(["b", "zz"]) == {}
+
+
+async def test_cached_sources_hit_inner_once() -> None:
+    inner = FakeVulnerabilitySource()
+    inner.add("pypi:x@1", vuln("A-1"))
+    cached = CachedVulnerabilitySource(inner, MemoryCache(), 60)
+    refs = [PackageRef(Ecosystem.PYPI, "x", "1"), PackageRef(Ecosystem.PYPI, "y", "1")]
+    first = await cached.vulnerabilities_for(refs)
+    second = await cached.vulnerabilities_for(refs)
+    assert first == second and len(inner.calls) == 1 and cached.name == "osv"
+    assert (await cached.get("a-1")) is not None
+    assert (await cached.get("A-1")) is not None
+    assert await cached.get("missing") is None
+
+    licenses = FakeLicenseSource(licenses={"pypi:x@1": "MIT"}, default=None)
+    cached_licenses = CachedLicenseSource(licenses, MemoryCache(), 60)
+    assert await cached_licenses.licenses_for(refs) == {refs[0]: "MIT", refs[1]: None}
+    licenses.fail = True
+    assert await cached_licenses.licenses_for(refs) == {refs[0]: "MIT", refs[1]: None}
+
+
+# --------------------------------------------------------------------------- notificaciones
+
+
+def resolver(mapping: dict[str, list[str]]):  # type: ignore[no-untyped-def]
+    async def resolve(host: str, port: int) -> list[str]:
+        if host not in mapping:
+            raise OSError("NXDOMAIN")
+        return mapping[host]
+
+    return resolve
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("http://hooks.example.com/x", "https"),
+        ("https:///nohost", "host"),
+        ("https://internal.example.com/x", "no pública"),
+        ("https://metadata.example.com/x", "no pública"),
+        ("https://unknown.example.com/x", "resolver"),
+        ("https://empty.example.com/x", "ninguna IP"),
+    ],
+)
+async def test_url_guard_blocks_ssrf(url: str, message: str) -> None:
+    guard = UrlGuard(
+        resolver=resolver(
+            {"internal.example.com": ["10.0.0.5"], "metadata.example.com": ["169.254.169.254"], "empty.example.com": []}
+        )
+    )
+    with pytest.raises(InvalidInput, match=message):
+        await guard.check(url)
+
+
+async def test_url_guard_allows_public_and_private_in_dev() -> None:
+    await UrlGuard(resolver=resolver({"hooks.example.com": ["93.184.216.34", "2606:2800:220:1::248"]})).check(
+        "https://hooks.example.com/x"
+    )
+    await UrlGuard(allow_private=True).check("http://webhook-sink:8082/hooks/x")
+    assert await system_resolver("localhost", 80)
+
+
+def make_alert() -> Alert:
+    return Alert(
+        watch_id="w1",
+        repository="acme/webapp",
+        ref="main",
+        audit_id="a1",
+        verdict=Verdict.FAIL,
+        previous_verdict=Verdict.PASS,
+        risk=RiskScore(80, "F"),
+        new_findings=(finding(),),
+        resolved_count=0,
+        created_at=NOW,
+        report_url="https://ds/report",
+    )
+
+
+async def test_webhook_is_signed_and_slack_is_formatted() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(500 if "fail" in str(request.url) else 204)
+
+    guard = UrlGuard(allow_private=True)
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), guard, signing_secret="s3cr3t")
+        await notifier.validate(Channel(ChannelKind.WEBHOOK, "https://ok.example/hook"))
+        await notifier.send(Channel(ChannelKind.WEBHOOK, "https://ok.example/hook"), make_alert())
+        await notifier.send(Channel(ChannelKind.SLACK, "https://hooks.slack.com/services/ok"), make_alert())
+        with pytest.raises(UpstreamError, match="HTTP 500"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://fail.example/hook"), make_alert())
+
+    webhook = requests[0]
+    timestamp = webhook.headers["x-depsentinel-timestamp"]
+    assert webhook.headers["x-depsentinel-signature"] == sign("s3cr3t", timestamp, webhook.content)
+    payload = json.loads(webhook.content)
+    assert payload["event"] == "watch.alert" and payload["previous_verdict"] == "pass"
+    slack = json.loads(requests[1].content)
+    assert slack["text"].startswith("DepSentinel") and "Informe" in slack["blocks"][0]["text"]["text"]
+    assert alert_payload(make_alert())["new_findings_total"] == 1
+    assert slack_payload(make_alert())["text"]
+
+
+async def test_send_rechecks_destination() -> None:
+    guard = UrlGuard(resolver=resolver({"evil.example": ["127.0.0.1"]}))
+    async with build_client(transport=httpx2.MockTransport(lambda r: httpx2.Response(200))) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), guard, signing_secret="x")
+        with pytest.raises(UpstreamError, match="no pública"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://evil.example/h"), make_alert())
+
+
+# --------------------------------------------------------------------------- planificación, políticas, métricas
+
+
+def test_cron_calculator() -> None:
+    calc = CronScheduleCalculator(min_interval=timedelta(minutes=15))
+    calc.validate("0 6 * * *", "Europe/Madrid")
+    with pytest.raises(InvalidSchedule, match="más de una vez"):
+        calc.validate("* * * * *", "UTC")
+    with pytest.raises(InvalidSchedule, match="cron"):
+        calc.validate("0 6 * * * *", "UTC")
+    with pytest.raises(InvalidSchedule, match="zona"):
+        calc.validate("0 6 * * *", "Nowhere/Land")
+    # 06:00 en Madrid (CEST, UTC+2) son las 04:00 UTC.
+    assert calc.next_after("0 6 * * *", "Europe/Madrid", NOW) == datetime(2026, 10, 2, 4, 0, tzinfo=UTC)
+
+
+def test_policy_codec() -> None:
+    builtin = load_builtin_policies()
+    assert set(builtin) == {"default", "strict"}
+    codec = YamlPolicyCodec()
+    assert codec.loads(codec.dumps(builtin["strict"])) == builtin["strict"]
+    with pytest.raises(InvalidPolicy, match="YAML"):
+        codec.loads("name: [x")
+    with pytest.raises(InvalidPolicy, match="grande"):
+        codec.loads("#" * 300_000)
+
+
+def test_prometheus_telemetry() -> None:
+    telemetry = PrometheusTelemetry()
+    before = AUDITS.labels(verdict="pass", status="completed")._value.get()
+    telemetry.audit_finished(verdict="pass", status="completed", duration_seconds=1.5, packages=3)
+    telemetry.watch_run(outcome="ok")
+    telemetry.alert_delivery(channel="webhook", outcome="sent")
+    assert AUDITS.labels(verdict="pass", status="completed")._value.get() == before + 1
+    assert WATCH_RUNS.labels(outcome="ok")._value.get() >= 1
+    assert ALERT_DELIVERIES.labels(channel="webhook", outcome="sent")._value.get() >= 1

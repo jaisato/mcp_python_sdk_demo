@@ -1,0 +1,53 @@
+# serializer version: 1
+# name: test_markdown_report_snapshot
+  '''
+  # Informe DepSentinel: acme/webapp@main
+  
+  | Campo | Valor |
+  |---|---|
+  | Veredicto | **FAIL** |
+  | Riesgo | 62/100 (nota D) |
+  | Política | `default` |
+  | Estado | parcial (fuentes caídas) |
+  | Fecha | 2026-10-01 08:00 UTC |
+  | Commit | `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` |
+  | Paquetes auditados | 2 (1 con vulnerabilidades) |
+  | Vulnerabilidades | 0 críticas, 1 altas, 0 medias, 0 bajas, 0 sin severidad |
+  | Dependencias de desarrollo | excluidas |
+  
+  > Los resúmenes de vulnerabilidades y licencias proceden de OSV.dev y deps.dev (datos de terceros).
+  
+  
+  ## Avisos
+  
+  - Licencias no disponibles (deps.dev: caído); no se han evaluado.
+  
+  
+  ## Hallazgos (3)
+  
+  | Acción | Severidad | Hallazgo | Detalle | Corregida en |
+  |---|---|---|---|---|
+  | FAIL | high | GHSA-462w-v97r-4m45 en jinja2 | Escape \| \<script\>alert(1)\</script\> \[link\](http://evil) \`code\` | - |
+  | WARN | none | None en jinja2 |  | - |
+  | INFO (exonerado) | high | X-1 en six |  Excepción: aceptado | - |
+  
+  
+  ## Manifiestos analizados
+  
+  | Fichero | Ecosistema | Tipo | Dependencias |
+  |---|---|---|---|
+  | `requirements.txt` | PyPI | lockfile | 2 |
+  
+  
+  ## Paquetes vulnerables
+  
+  | Paquete | Versión | Directa | Vulnerabilidades | Licencia |
+  |---|---|---|---|---|
+  | jinja2 (PyPI) | 2.10 | sí | GHSA-462w-v97r-4m45 | desconocida |
+  
+  
+  ---
+  Generado por DepSentinel 2.0.0 · auditoría `11111111-2222-4333-8444-555555555555`
+  
+  '''
+# ---

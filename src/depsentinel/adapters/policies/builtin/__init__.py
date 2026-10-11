@@ -1,0 +1,1 @@
+"""Políticas integradas (solo lectura)."""
