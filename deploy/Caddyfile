@@ -1,0 +1,40 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	# CADDY_TLS: el email de ACME en producción (certificado de Let's Encrypt) o "internal" en local.
+	tls {$CADDY_TLS}
+	encode zstd gzip
+
+	log {
+		output stdout
+		format json
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		-Server
+	}
+
+	# Un manifiesto pegado no debería superar unos pocos MB.
+	request_body {
+		max_size 5MB
+	}
+
+	# Las métricas solo se leen desde la red interna (o con METRICS_TOKEN y un túnel SSH).
+	@internal path /metrics /metrics/*
+	respond @internal 404
+
+	reverse_proxy api:8090 {
+		lb_try_duration 30s
+		lb_try_interval 1s
+		health_uri /healthz
+		# MCP Streamable HTTP responde con SSE: sin buffer.
+		flush_interval -1
+	}
+}
