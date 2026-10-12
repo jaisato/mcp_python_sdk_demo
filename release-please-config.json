@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "python",
+  "packages": {
+    ".": {
+      "package-name": "depsentinel",
+      "release-type": "python",
+      "changelog-sections": [
+        { "type": "feat", "section": "✨ Funcionalidad" },
+        { "type": "fix", "section": "🐛 Correcciones" },
+        { "type": "perf", "section": "⚡ Rendimiento" },
+        { "type": "refactor", "section": "♻️ Refactors" },
+        { "type": "docs", "section": "📚 Documentación" },
+        { "type": "deps", "section": "📦 Dependencias" },
+        { "type": "build", "section": "🏗️ Build y despliegue" },
+        { "type": "ci", "section": "🔁 CI", "hidden": true },
+        { "type": "test", "section": "🧪 Tests", "hidden": true }
+      ]
+    }
+  }
+}

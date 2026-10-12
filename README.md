@@ -1,136 +1,122 @@
-# Python SDK Low-Level MCP Dual Server Demo
+# DepSentinel
 
-Proyecto demo MCP con dos servidores locales:
+**Auditor de la cadena de suministro de software** construido sobre el **SDK oficial de MCP para Python**
+(`mcp` 2.3, servidor *low-level*). Audita las dependencias de un repositorio de GitHub (o de un manifiesto suelto),
+las cruza con **OSV.dev** (vulnerabilidades) y **deps.dev** (licencias), aplica una **política** y devuelve un
+veredicto (`pass`/`warn`/`fail`), un riesgo 0-100 y hallazgos priorizados, con informes en
+**Markdown, HTML, PDF, DOCX, JSON** y **SBOM CycloneDX 1.6**. Además **vigila** repositorios: los re-audita
+periódicamente y alerta (webhook firmado o Slack) solo cuando la situación empeora.
 
-1. **GitHub MCP Server**: consulta la API pública de GitHub para obtener resumen de repositorios, últimos commits y búsqueda de repositorios.
-2. **Document Converter MCP Server**: convierte contenido Markdown/HTML/texto a `markdown`, `html`, `docx` y `pdf`.
-3. **FastAPI Gateway**: cliente HTTP de prueba que invoca los servidores MCP por transporte `stdio` usando `mcp.ClientSession`.
+Se usa de tres formas, con las mismas reglas de negocio y los mismos permisos:
 
-## Stack
+| Canal | Para quién | Dónde |
+|---|---|---|
+| **MCP** (stdio y Streamable HTTP) | Asistentes IA: Claude, VS Code, Copilot CLI, MCP Inspector | `http://localhost:8090/mcp` · `depsentinel mcp-stdio` |
+| **API REST v1** | Integraciones, paneles | `http://localhost:8090/docs` |
+| **CLI** | Pipelines de CI ("falla el build si se incumple la política") | `depsentinel audit uv.lock` |
 
-- Python 3.12
-- Docker Compose para WSL2 Ubuntu
-- FastAPI + Uvicorn
-- MCP por `stdio`
-- GitHub REST API
-- Conversión documental con `markdown`, `python-docx`, `reportlab`, `markdownify`, `pandoc` y LibreOffice disponibles en la imagen
+> Esta es la v2.0.0: sustituye a la demo anterior de este repositorio (dos servidores MCP de ejemplo). Ver
+> [MIGRATION.md](MIGRATION.md).
 
-## Estructura
+## Arquitectura en 30 segundos
 
-```text
-app/
-  api.py                         # Gateway REST
-  client/mcp_stdio_client.py      # Cliente MCP stdio
-  common/github_api.py            # Cliente GitHub REST
-  common/document_converter.py    # Conversor documental
-  mcp_servers/github_server.py    # Servidor MCP GitHub
-  mcp_servers/document_server.py  # Servidor MCP documentos
-samples/example.md
-docker-compose.yml
-Dockerfile
-Makefile
+Arquitectura **hexagonal** (puertos y adaptadores) con la regla de dependencias verificada en CI por
+`import-linter`:
+
+```mermaid
+flowchart LR
+  subgraph entrypoints["Entrypoints"]
+    MCP["MCP (Server low-level)"]
+    REST["REST (FastAPI)"]
+    CLI["CLI (Typer)"]
+    SCH["Scheduler"]
+  end
+  subgraph app["Aplicación"]
+    UC["Casos de uso"]
+    P["Puertos (Protocol)"]
+  end
+  D["Dominio puro<br/>(política, SPDX, CVSS, riesgo, diff)"]
+  subgraph adapters["Adaptadores"]
+    GH["GitHub"]
+    OSV["OSV.dev"]
+    DD["deps.dev"]
+    PG["Postgres"]
+    R["Informes/SBOM"]
+    N["Webhook/Slack"]
+  end
+  entrypoints --> UC --> D
+  UC --> P
+  adapters -. implementan .-> P
 ```
 
-## Puesta en marcha en WSL2
+Detalle en [docs/architecture.md](docs/architecture.md) y decisiones en [docs/adr/](docs/adr/README.md).
+
+## Inicio rápido (WSL2 + Docker Engine)
+
+Requisitos: Docker Engine con Compose v2, `make` y (opcional) `uv` para trabajar fuera de contenedores.
 
 ```bash
-cp .env.example .env
-make build
-make up
-curl http://localhost:8080/health
+make bootstrap        # imagen dev, Postgres (127.0.0.1:5433), migraciones y API key de admin (guárdala)
+make up               # API + MCP en http://localhost:8090 y scheduler
+export DSK=dsk_...    # la API key que imprimió bootstrap (o crea otra con: make seed)
+
+# Auditar un repositorio de GitHub (un GITHUB_TOKEN en .env sube el rate limit)
+curl -s -X POST localhost:8090/api/v1/audits/repository \
+  -H "Authorization: Bearer $DSK" -H 'content-type: application/json' \
+  -d '{"repository":"pallets/flask"}' | jq '{verdict, risk, vulnerabilities}'
 ```
 
-Opcionalmente añade `GITHUB_TOKEN` en `.env` para mejorar límites de rate-limit de GitHub. Para repos públicos no es obligatorio.
+Todo lo demás (MCP, CLI, informes, vigilancias, producción local) está en la
+[guía de desarrollo local](docs/local-dev.md).
 
-## Pruebas REST
-
-### Resumen de repositorio
+### CLI sin servidor (CI)
 
 ```bash
-curl -X POST http://localhost:8080/github/repo-summary \
-  -H 'Content-Type: application/json' \
-  -d '{"owner":"modelcontextprotocol","repo":"python-sdk"}'
+uv run depsentinel audit samples/manifests/requirements.txt          # tabla + código de salida
+uv run depsentinel audit . --policy strict --fail-on high             # directorio local
+uv run depsentinel audit pallets/flask --ref main -f pdf -o flask.pdf # repositorio de GitHub
+uv run depsentinel check pypi jinja2 2.10                             # un paquete concreto
 ```
 
-### Buscar repositorios
+Códigos de salida: `0` OK · `1` la política falla · `2` uso incorrecto · `3` error de una fuente externa ·
+`4` auditoría incompleta (tolerable con `--allow-degraded`).
 
-```bash
-curl -X POST http://localhost:8080/github/search \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"mcp python", "limit": 5}'
-```
+### MCP
 
-### Convertir documento a PDF
+Herramientas: `audit_repository`, `audit_manifest`, `check_package`, `get_audit`, `list_audits`,
+`compare_audits`, `compare_refs`, `explain_vulnerability`, `list_policies`, `watch_repository`,
+`unwatch_repository`, `list_watches`. Recursos `depsentinel://audits/{id}`, `depsentinel://audits/{id}/sbom` y
+`depsentinel://policies/{name}`; prompts `triage_vulnerabilities`, `pr_supply_chain_review` y `remediation_plan`.
+Configuración para VS Code, Claude Desktop, Copilot CLI e Inspector en [docs/mcp.md](docs/mcp.md).
 
-```bash
-curl -X POST http://localhost:8080/documents/convert \
-  -H 'Content-Type: application/json' \
-  -d '{"text":"# Demo\n\nHola desde MCP", "source_format":"markdown", "output_format":"pdf"}'
-```
+## Calidad
 
-La respuesta incluye `filename`, `path`, `bytes` y `mime`. Descarga el fichero:
+| Comprobación | Herramienta | Comando |
+|---|---|---|
+| Lint y formato | ruff | `make lint` |
+| Tipos | mypy `--strict` | `make typecheck` |
+| Arquitectura | import-linter (4 contratos) | `make arch` |
+| Unitarios + integración | pytest, hypothesis, syrupy, Postgres real | `make cov` (cobertura de ramas >= 90 %; hoy ~98 %) |
+| E2E | stack completo + GitHub/OSV/deps.dev simulados + receptor de webhooks | `make test-e2e` |
+| Todo lo del CI | | `make check` |
 
-```bash
-# usa el valor de "filename" de la respuesta anterior
-curl -L -o converted_document.pdf http://localhost:8080/download/converted_document_<uuid>.pdf
-```
-
-Formatos soportados en `output_format`: `markdown`, `html`, `docx`, `pdf`.
-
-## Ejecutar servidores MCP manualmente
-
-```bash
-docker compose run --rm api python app/mcp_servers/github_server.py
-docker compose run --rm api python app/mcp_servers/document_server.py
-```
-
-Estos procesos hablan JSON-RPC/MCP por stdin/stdout. No escribas logs en stdout dentro de servidores MCP; usa stderr/logging.
-
-## Tests
-
-```bash
-make test
-```
+Estrategia completa en [docs/testing.md](docs/testing.md).
 
 ## Despliegue
 
-### VPS barato con Docker
+VPS Ubuntu + Docker Compose + Caddy (TLS automático). La imagen se publica en GHCR; `staging` se despliega solo
+tras cada push a `main` y `production` bajo demanda con aprobación, con health check y rollback automático. Se
+puede probar la producción completa en local con `make prod-local` (Caddy con CA interna en
+`https://localhost:8443`). Ver [docs/deploy.md](docs/deploy.md) y [docs/runbook.md](docs/runbook.md).
 
-1. Instala Docker y Docker Compose plugin.
-2. Copia el repo al servidor.
-3. Crea `.env` con `GITHUB_TOKEN` opcional.
-4. Ejecuta:
+## Documentación
 
-```bash
-docker compose build
-docker compose up -d
-```
+- [Análisis funcional](docs/analysis.md): actores, casos de uso, requisitos, riesgos y fuera de alcance.
+- [Arquitectura](docs/architecture.md) y [ADRs](docs/adr/README.md).
+- [Desarrollo local](docs/local-dev.md) · [MCP](docs/mcp.md) · [Políticas](docs/policies.md).
+- [Tests](docs/testing.md) · [Despliegue](docs/deploy.md) · [Runbook](docs/runbook.md).
+- [MIGRATION.md](MIGRATION.md) (v1 → v2) · [CHANGELOG.md](CHANGELOG.md).
 
-Para producción real, pon Nginx/Caddy delante con TLS y restringe `/download/*` según tu caso. El volumen `./data:/data` contiene los documentos generados.
+## Licencia
 
-### GitHub Actions sugerido
-
-- Build de imagen Docker en cada push a `main`.
-- Push a GHCR.
-- Deploy por SSH al VPS ejecutando `docker compose pull && docker compose up -d`.
-
-## Notas de diseño
-
-- El gateway REST no implementa lógica de negocio: solo traduce HTTP a llamadas MCP.
-- Los servidores MCP son independientes y se pueden conectar desde cualquier host compatible con MCP.
-- El proyecto separa lógica reusable (`app/common`) de exposición MCP (`app/mcp_servers`).
-
-## Referencias
-
-- El SDK oficial de Python implementa servidores, clientes y transportes MCP como `stdio`, Streamable HTTP y SSE.
-- FastMCP expone funciones Python como herramientas MCP mediante decoradores.
-- La API REST de GitHub permite consultar repositorios públicos sin autenticación, aunque con límites más bajos.
-
-### Archivos de conversiones independientes
-
-Cada conversión genera un nombre `converted_document_<uuid>.<ext>`.
-La API devuelve ese nombre en `filename`: úsalo en la ruta de descarga.
-Las nuevas conversiones conservan los documentos generados anteriormente,
-también cuando coinciden su formato o contenido.
-
-Pruebas locales del conversor: `python -m pytest tests`.
+MIT.

@@ -1,0 +1,12 @@
+# Ajustes para probar la producción EN LOCAL (make prod-local): imagen construida en local, puertos altos y TLS
+# con la CA interna de Caddy. No se usa en el VPS.
+services:
+  caddy:
+    environment:
+      CADDY_TLS: internal
+  api:
+    image: ${IMAGE:-depsentinel:local}
+  scheduler:
+    image: ${IMAGE:-depsentinel:local}
+  migrate:
+    image: ${IMAGE:-depsentinel:local}

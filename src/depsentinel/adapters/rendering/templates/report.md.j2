@@ -1,0 +1,61 @@
+{#- Informe Markdown. Todo texto de terceros (OSV, deps.dev, manifiestos) pasa por el filtro `md`. -#}
+# Informe DepSentinel: {{ r.target_label | md }}
+
+| Campo | Valor |
+|---|---|
+| Veredicto | **{{ r.verdict | upper }}** |
+| Riesgo | {{ r.risk_score }}/100 (nota {{ r.risk_grade }}) |
+| Política | `{{ r.policy | md }}` |
+| Estado | {{ r.status_label }} |
+| Fecha | {{ r.created_at }} |
+{%- if r.commit %}
+| Commit | `{{ r.commit }}` |
+{%- endif %}
+| Paquetes auditados | {{ r.package_count }} ({{ r.vulnerable_count }} con vulnerabilidades) |
+| Vulnerabilidades | {{ r.counts.critical }} críticas, {{ r.counts.high }} altas, {{ r.counts.medium }} medias, {{ r.counts.low }} bajas, {{ r.counts.unknown }} sin severidad |
+| Dependencias de desarrollo | {{ "incluidas" if r.include_dev else "excluidas" }} |
+
+> Los resúmenes de vulnerabilidades y licencias proceden de OSV.dev y deps.dev (datos de terceros).
+{% if r.warnings %}
+
+## Avisos
+
+{% for w in r.warnings -%}
+- {{ w | md }}
+{% endfor %}
+{%- endif %}
+
+## Hallazgos ({{ r.findings | length }})
+{% if r.findings %}
+| Acción | Severidad | Hallazgo | Detalle | Corregida en |
+|---|---|---|---|---|
+{% for f in r.findings -%}
+| {{ f.action | upper }}{% if f.waived %} (exonerado){% endif %} | {{ f.severity }} | {{ f.title | md }} | {{ f.detail | md(300) }}{% if f.waived %} Excepción: {{ f.waived_reason | md }}{% endif %} | {{ f.fixed | md }} |
+{% endfor %}
+{%- else %}
+No hay hallazgos.
+{% endif %}
+
+## Manifiestos analizados
+{% if r.manifests %}
+| Fichero | Ecosistema | Tipo | Dependencias |
+|---|---|---|---|
+{% for m in r.manifests -%}
+| `{{ m.path | md }}` | {{ m.ecosystem }} | {{ m.kind }} | {{ m.dependency_count }} |
+{% endfor %}
+{%- else %}
+No se encontraron manifiestos soportados.
+{% endif %}
+{%- if r.vulnerable_packages %}
+
+## Paquetes vulnerables
+
+| Paquete | Versión | Directa | Vulnerabilidades | Licencia |
+|---|---|---|---|---|
+{% for p in r.vulnerable_packages -%}
+| {{ p.name | md }} ({{ p.ecosystem }}) | {{ p.version | md }} | {{ "sí" if p.direct else "no" }} | {{ p.vulnerabilities | md }} | {{ p.license | md }} |
+{% endfor %}
+{%- endif %}
+
+---
+Generado por DepSentinel {{ r.product_version }} · auditoría `{{ r.id }}`

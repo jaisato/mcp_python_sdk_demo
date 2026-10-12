@@ -1,0 +1,39 @@
+# Política de ejemplo de una empresa ficticia (Acme). Úsala como punto de partida:
+#   depsentinel audit . --policy-file samples/policies/company.yaml
+#   curl -X PUT .../api/v1/policies/acme -H 'content-type: application/yaml' --data-binary @samples/policies/company.yaml
+name: acme
+description: >-
+  Política de Acme: bloquea vulnerabilidades altas y críticas, solo licencias permisivas en producción,
+  y excepciones documentadas con caducidad.
+vulnerabilities:
+  fail_on: high
+  warn_on: medium
+  unknown_severity_as: high
+licenses:
+  allow:
+    - MIT
+    - Apache-2.0
+    - BSD-2-Clause
+    - BSD-3-Clause
+    - ISC
+    - PSF-2.0
+    - MPL-2.0
+  deny:
+    - AGPL-3.0-only
+    - AGPL-3.0-or-later
+    - GPL-3.0-only
+    - GPL-3.0-or-later
+  on_denied: fail
+  on_not_allowed: warn
+  on_unknown: warn
+hygiene:
+  unpinned: warn
+  missing_lockfile: fail
+  include_dev: false
+ignore_packages:
+  - pypi:setuptools
+exceptions:
+  - id: CVE-2019-10906
+    package: pypi:jinja2
+    reason: El sandbox de Jinja2 no se usa; las plantillas son internas (RISK-42)
+    expires: 2026-12-31

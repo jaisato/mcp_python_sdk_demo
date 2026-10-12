@@ -1,0 +1,33 @@
+# Política por defecto de DepSentinel: equilibrio entre seguridad y ruido.
+# Bloquea vulnerabilidades altas/críticas y licencias de copyleft fuerte; avisa del resto.
+name: default
+description: >-
+  Bloquea vulnerabilidades altas o críticas y licencias de copyleft fuerte (AGPL/GPL/SSPL);
+  avisa de vulnerabilidades medias y dependencias sin fijar; informa de licencias desconocidas.
+vulnerabilities:
+  fail_on: high
+  warn_on: medium
+  unknown_severity_as: medium
+licenses:
+  allow: []
+  deny:
+    - AGPL-1.0-only
+    - AGPL-1.0-or-later
+    - AGPL-3.0-only
+    - AGPL-3.0-or-later
+    - GPL-2.0-only
+    - GPL-2.0-or-later
+    - GPL-3.0-only
+    - GPL-3.0-or-later
+    - SSPL-1.0
+    - CC-BY-NC-4.0
+  on_denied: fail
+  on_not_allowed: warn
+  # deps.dev no clasifica bien muchos paquetes de PyPI ("non-standard"): avisar de todos sería ruido.
+  on_unknown: info
+hygiene:
+  unpinned: warn
+  missing_lockfile: warn
+  include_dev: false
+ignore_packages: []
+exceptions: []

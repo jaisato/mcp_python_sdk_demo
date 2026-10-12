@@ -1,0 +1,117 @@
+# Entorno local de DepSentinel (Docker Engine en WSL2).
+#   make bootstrap   -> build + migraciones + API key de administración
+#   make up          -> API (recarga en caliente) + scheduler + Postgres
+#   make test-e2e    -> además, GitHub/OSV/deps.dev simulados y un receptor de webhooks (perfil e2e)
+#
+# Los puertos se publican SOLO en 127.0.0.1 (BIND_ADDRESS): las credenciales de desarrollo son conocidas y Docker
+# publica saltándose el firewall del host. Puertos elegidos para convivir con otros stacks: API 8090, Postgres 5433.
+name: depsentinel
+
+x-app: &app
+  image: depsentinel:dev
+  build:
+    context: .
+    target: dev
+    args:
+      UID: ${LOCAL_UID:-1000}
+      GID: ${LOCAL_GID:-1000}
+  env_file:
+    - path: .env.example
+      required: true
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: postgresql+asyncpg://depsentinel:depsentinel@postgres:5432/depsentinel
+    # Sobrescribibles desde el shell (make test-e2e apunta al simulador).
+    GITHUB_API_URL: ${GITHUB_API_URL:-https://api.github.com}
+    OSV_API_URL: ${OSV_API_URL:-https://api.osv.dev}
+    DEPSDEV_API_URL: ${DEPSDEV_API_URL:-https://api.deps.dev}
+    WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
+    WATCH_MIN_INTERVAL_MINUTES: ${WATCH_MIN_INTERVAL_MINUTES:-15}
+    SCHEDULER_INTERVAL_SECONDS: ${SCHEDULER_INTERVAL_SECONDS:-30}
+    CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-21600}
+  volumes:
+    - .:/workspace
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  migrate:
+    <<: *app
+    command: ["depsentinel", "db", "upgrade"]
+    restart: "no"
+
+  api:
+    <<: *app
+    command:
+      - uvicorn
+      - depsentinel.entrypoints.http.app:create_app
+      - --factory
+      - --host=0.0.0.0
+      - --port=8090
+      - --reload
+      - --reload-dir=src
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8090:8090"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  scheduler:
+    <<: *app
+    command: ["depsentinel", "scheduler"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: depsentinel
+      POSTGRES_PASSWORD: depsentinel
+      POSTGRES_DB: depsentinel
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U depsentinel -d depsentinel"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # Solo e2e: GitHub, OSV y deps.dev simulados (tests/stubs/upstreams.py).
+  upstreams-stub:
+    <<: *app
+    profiles: ["e2e"]
+    command: ["uvicorn", "tests.stubs.upstreams:app", "--host=0.0.0.0", "--port=8081"]
+    depends_on: {}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Solo e2e: receptor de webhooks que verifica la firma HMAC (tests/stubs/webhook_sink.py).
+  webhook-sink:
+    <<: *app
+    profiles: ["e2e"]
+    command: ["uvicorn", "tests.stubs.webhook_sink:app", "--host=0.0.0.0", "--port=8082"]
+    depends_on: {}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
