@@ -6,6 +6,8 @@ on:
       - main
     tags:
       - "v*"
+  # Reconstruir y publicar :main a mano (p. ej. cuando Trivy avisa de parches nuevos del SO).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -52,6 +54,10 @@ jobs:
             org.opencontainers.image.title=DepSentinel
             org.opencontainers.image.description=Auditor de la cadena de suministro (CVEs, licencias y políticas) vía MCP, REST y CLI
 
+      - name: Fecha de parches del SO
+        id: os-patch
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Construir y publicar
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -64,6 +70,7 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
             REVISION=${{ github.sha }}
+            OS_PATCH_DAY=${{ steps.os-patch.outputs.day }}
           # Procedencia y SBOM de BuildKit dentro del índice de la imagen (funciona también en repos privados).
           provenance: mode=max
           sbom: true
