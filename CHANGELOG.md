@@ -5,6 +5,14 @@ Las entradas de cada versión las genera **release-please** a partir de los Conv
 
 ## Historial previo a release-please
 
+## [2.0.1](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v2.0.0...depsentinel-v2.0.1) (2026-10-15)
+
+
+### 🏗️ Build y despliegue
+
+* **deps-dev:** Update hatchling requirement from &gt;=1.27 to &gt;=1.32.4 ([6577db8](https://github.com/jaisato/mcp_python_sdk_demo/commit/6577db871618894f3ddc125e259e82c991ffa657))
+* **deps:** Bump astral-sh/setup-uv from 10.2.0 to 10.3.0 in the minor-and-patch group ([988341f](https://github.com/jaisato/mcp_python_sdk_demo/commit/988341f1b71cc34a78045f3fac403a21796fa64b))
+
 ## [2.0.0](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v1.0.0...depsentinel-v2.0.0) (2026-10-12)
 
 
