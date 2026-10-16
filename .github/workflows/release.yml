@@ -6,6 +6,7 @@ on:
       - main
     tags:
       - "v*"
+      - "*-v*"
   # Reconstruir y publicar :main a mano (p. ej. cuando Trivy avisa de parches nuevos del SO).
   workflow_dispatch:
 
@@ -18,6 +19,11 @@ env:
 jobs:
   image:
     name: Publicar imagen en GHCR
+    # Va detrás de release-please: en el push que fusiona la release PR, la imagen sale también con la
+    # versión (el tag que crea release-please con GITHUB_TOKEN no dispara workflows). Con tags manuales y
+    # workflow_dispatch, release-please se omite y la imagen se publica igual.
+    needs: release-please
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -50,6 +56,10 @@ jobs:
             type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=match,pattern=-v(\d+\.\d+\.\d+)$,group=1
+            type=match,pattern=-v(\d+\.\d+)\.\d+$,group=1
+            type=raw,value=${{ needs.release-please.outputs.version }},enable=${{ needs.release-please.outputs.release_created == 'true' }}
+            type=raw,value=${{ needs.release-please.outputs.major }}.${{ needs.release-please.outputs.minor }},enable=${{ needs.release-please.outputs.release_created == 'true' }}
           labels: |
             org.opencontainers.image.title=DepSentinel
             org.opencontainers.image.description=Auditor de la cadena de suministro (CVEs, licencias y políticas) vía MCP, REST y CLI
@@ -68,7 +78,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+            VERSION=${{ needs.release-please.outputs.release_created == 'true' && needs.release-please.outputs.version || (github.ref_type == 'tag' && github.ref_name || github.sha) }}
             REVISION=${{ github.sha }}
             OS_PATCH_DAY=${{ steps.os-patch.outputs.day }}
           # Procedencia y SBOM de BuildKit dentro del índice de la imagen (funciona también en repos privados).
@@ -95,18 +105,26 @@ jobs:
 
   release-please:
     name: Release Please
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      major: ${{ steps.release.outputs.major }}
+      minor: ${{ steps.release.outputs.minor }}
     steps:
       - name: Crear o actualizar la release PR
+        id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           # Requiere "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General).
-          # Con GITHUB_TOKEN, el tag que crea no dispara otros workflows: define RELEASE_PLEASE_TOKEN (PAT
-          # fine-grained o GitHub App) para que el tag vX.Y.Z publique también la imagen semver.
+          # Con GITHUB_TOKEN, el tag que crea no dispara otros workflows; por eso el job `image` se encadena
+          # a las salidas de este paso. Con RELEASE_PLEASE_TOKEN (PAT o GitHub App) el tag dispararía además
+          # el workflow por sí mismo: el patrón "*-v*" de arriba lo cubre.
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
