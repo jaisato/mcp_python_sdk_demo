@@ -4,13 +4,7 @@ name: Deploy
 # "production" con revisores obligatorios). Si un entorno no tiene sus secretos SSH, el job lo indica y no hace
 # nada (el workflow termina en verde): ver docs/deploy.md.
 on:
-  workflow_run:
-    workflows:
-      - Release
-    types:
-      - completed
-    branches:
-      - main
+  # Solo a mano: no hay VPS y el encadenado tras cada Release gastaba minutos sin desplegar nada.
   workflow_dispatch:
     inputs:
       environment:

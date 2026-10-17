@@ -4,7 +4,7 @@ updates:
   - package-ecosystem: uv
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     labels:
       - dependencies
     groups:
@@ -16,7 +16,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     labels:
       - dependencies
     groups:
@@ -30,7 +30,7 @@ updates:
       - /
       - /deploy/backup
     schedule:
-      interval: weekly
+      interval: monthly
     labels:
       - dependencies
 
@@ -39,6 +39,6 @@ updates:
       - /
       - /deploy
     schedule:
-      interval: weekly
+      interval: monthly
     labels:
       - dependencies
