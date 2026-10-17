@@ -11,10 +11,10 @@ dependencies = [
     "mcp>=2.3,<3",
     # Cliente HTTP que usa el propio SDK; se reutiliza para GitHub, OSV, deps.dev y webhooks.
     "httpx2>=2.13.1",
-    "fastapi>=0.143.0",
+    "fastapi>=0.143.1",
     "uvicorn[standard]>=0.54.0",
     "pydantic>=2.14.1",
-    "pydantic-settings>=2.15.0",
+    "pydantic-settings>=2.16.0",
     "sqlalchemy[asyncio]>=2.1.4",
     "asyncpg>=0.32.0",
     "alembic>=1.20.0",
