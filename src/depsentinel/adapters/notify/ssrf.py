@@ -18,6 +18,23 @@ from depsentinel.application.errors import InvalidInput
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
 
+# Prefijo NAT64 bien conocido (RFC 6052): ``ipaddress`` lo considera global, pero en una red con NAT64 la
+# dirección ``64:ff9b::7f00:1`` llega a 127.0.0.1. Se comprueba la IPv4 que lleva embebida.
+_NAT64_WKP = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """``is_global`` y, para IPv6 que embeben una IPv4 (mapeada, 6to4, NAT64), que esa IPv4 también lo sea."""
+    if not ip.is_global:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is None and ip in _NAT64_WKP:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if embedded is not None and not embedded.is_global:
+            return False
+    return True
+
 
 async def system_resolver(host: str, port: int) -> list[str]:
     loop = asyncio.get_running_loop()
@@ -48,5 +65,5 @@ class UrlGuard:
             raise InvalidInput(f"el host {host!r} no resuelve a ninguna IP")
         for address in addresses:
             ip = ipaddress.ip_address(address.split("%", 1)[0])
-            if not ip.is_global:
+            if not _is_public(ip):
                 raise InvalidInput(f"el host {host!r} resuelve a una IP no pública ({ip}); destino rechazado")
