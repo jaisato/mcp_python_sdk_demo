@@ -5,6 +5,13 @@ Las entradas de cada versión las genera **release-please** a partir de los Conv
 
 ## Historial previo a release-please
 
+## [2.0.1](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v2.0.0...depsentinel-v2.0.1) (2026-10-26)
+
+
+### 🐛 Correcciones
+
+* **notify:** la protección SSRF revisa la IPv4 embebida en direcciones NAT64, 6to4 y mapeadas ([eaff5c9](https://github.com/jaisato/mcp_python_sdk_demo/commit/eaff5c9326306994aa7880dc2c4d097753f297e7))
+
 ## [2.0.0](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v1.0.0...depsentinel-v2.0.0) (2026-10-12)
 
 
