@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from depsentinel import __version__
 from depsentinel.adapters.local_files import LocalDirectoryFiles
 from depsentinel.adapters.parsers.catalog import default_registry
 from depsentinel.application.errors import UpstreamError
@@ -135,7 +136,9 @@ def test_policy_and_version_commands(wired: Harness, tmp_path: Path) -> None:
     bad = tmp_path / "bad.yaml"
     bad.write_text("name: ok\nunknown: 1\n")
     assert run("policy", "validate", str(bad)).exit_code == 2
-    assert run("version").stdout.strip() == "2.0.0"
+    # La version la fija release-please en cada release: se compara con la del paquete,
+    # no con un literal que se queda viejo en cuanto se publica la siguiente.
+    assert run("version").stdout.strip() == __version__
 
 
 def test_db_serve_scheduler_and_stdio(wired: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
