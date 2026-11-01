@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,8 +11,8 @@ import httpx2
 import pytest
 
 from depsentinel.adapters.depsdev.client import DepsDevLicenseSource, license_expression
-from depsentinel.adapters.github.client import GitHubRepositorySource, github_headers
-from depsentinel.adapters.http import Retrier, build_client, json_body
+from depsentinel.adapters.github.client import MAX_RETRY_AFTER_SECONDS, GitHubRepositorySource, github_headers
+from depsentinel.adapters.http import Retrier, build_client, json_body, retry_after_seconds
 from depsentinel.adapters.osv.client import OsvVulnerabilitySource, merge_aliases, parse_osv
 from depsentinel.application.errors import NotFound, RateLimited, UpstreamError
 from depsentinel.application.ports import SourceFile
@@ -65,6 +66,40 @@ async def test_retrier_retries_and_respects_retry_after() -> None:
         response = await retrier.send(client, "GET", "/x", source="test")
     assert response.status_code == 200
     assert delays[0] == 2.0 and len(delays) == 2
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("7", 7.0),
+        (" 3 ", 3.0),
+        ("", None),
+        ("\u00b2", None),  # dígito no ASCII: antes reventaba float() con ValueError
+        ("-1", None),
+        ("pronto", None),
+        ("Sun, 01 Nov 2026 12:00:30 GMT", 30.0),
+        ("Sun, 01 Nov 2026 11:59:00 GMT", 0.0),
+    ],
+)
+def test_retry_after_seconds(value: str, expected: float | None) -> None:
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 11, 1, 12, 0, 0, tzinfo=UTC)
+    assert retry_after_seconds(value, now=now) == expected
+
+
+async def test_retrier_survives_non_ascii_retry_after() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx2.Response(429, headers=[(b"retry-after", b"\xb2")])
+        return httpx2.Response(200, json={"ok": True})
+
+    async with mock_client(handler) as client:
+        response = await RETRIER.send(client, "GET", "/x", source="test")
+    assert response.status_code == 200 and len(calls) == 2
 
 
 async def test_retrier_gives_up() -> None:
@@ -140,6 +175,24 @@ async def test_github_rate_limit_has_retry_after() -> None:
         with pytest.raises(RateLimited) as info:
             await GitHubRepositorySource(client, Retrier(attempts=1)).resolve_ref(WEBAPP, "main")
     assert info.value.retry_after is not None and info.value.retry_after > 0
+
+
+async def test_github_rate_limit_ignores_non_ascii_reset() -> None:
+    headers = [(b"x-ratelimit-remaining", b"0"), (b"x-ratelimit-reset", b"\xb2")]
+    async with mock_client(lambda r: httpx2.Response(403, headers=headers)) as client:
+        with pytest.raises(RateLimited) as info:
+            await GitHubRepositorySource(client, Retrier(attempts=1)).resolve_ref(WEBAPP, "main")
+    assert info.value.retry_after is None
+
+
+async def test_github_rate_limit_caps_absurd_reset() -> None:
+    # float() de 309 dígitos o más devuelve inf y entrypoints/http/errors.py hace int() al emitir Retry-After.
+    headers = [(b"x-ratelimit-remaining", b"0"), (b"x-ratelimit-reset", b"9" * 400)]
+    async with mock_client(lambda r: httpx2.Response(403, headers=headers)) as client:
+        with pytest.raises(RateLimited) as info:
+            await GitHubRepositorySource(client, Retrier(attempts=1)).resolve_ref(WEBAPP, "main")
+    assert info.value.retry_after == MAX_RETRY_AFTER_SECONDS
+    assert info.value.retry_after is not None and math.isfinite(info.value.retry_after)
 
 
 @pytest.mark.parametrize("payload", [{"default_branch": None}, {"default_branch": "../evil"}, ["no", "es", "objeto"]])

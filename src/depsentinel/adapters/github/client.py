@@ -15,6 +15,9 @@ from depsentinel.domain.model import RepositorySlug, validate_git_ref
 
 SOURCE = "github"
 API_VERSION = "2022-11-28"
+# Tope de ``retry_after``: ``float()`` de un ``x-ratelimit-reset`` de 309 dígitos o más devuelve ``inf`` y el
+# handler HTTP hace ``int()`` al emitir ``Retry-After`` (OverflowError: el 429 se convertía en un 500).
+MAX_RETRY_AFTER_SECONDS = 86_400.0
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -50,7 +53,10 @@ class GitHubRepositorySource:
             raise UpstreamError(SOURCE, "token rechazado (401); revisa GITHUB_TOKEN")
         if status == 429 or (status == 403 and response.headers.get("x-ratelimit-remaining") == "0"):
             reset = response.headers.get("x-ratelimit-reset", "")
-            retry = max(0.0, float(reset) - time.time()) if reset.isdigit() else None
+            # isascii(): isdigit() admite "²" (cabeceras latin-1) y float() fallaría con ValueError.
+            retry: float | None = None
+            if reset.isascii() and reset.isdigit():
+                retry = min(max(0.0, float(reset) - time.time()), MAX_RETRY_AFTER_SECONDS)
             raise RateLimited(SOURCE, "límite de peticiones agotado; configura GITHUB_TOKEN", retry_after=retry)
         if status == 403:
             raise UpstreamError(SOURCE, f"acceso denegado a {what} (403)")

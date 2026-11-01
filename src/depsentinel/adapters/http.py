@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx2
@@ -41,6 +43,27 @@ def build_client(
     )
 
 
+def retry_after_seconds(value: str, *, now: datetime | None = None) -> float | None:
+    """Segundos de una cabecera ``Retry-After`` (entero o fecha HTTP), o ``None`` si no se entiende.
+
+    ``str.isdigit()`` acepta dígitos no ASCII: httpx decodifica las cabeceras como latin-1 y un ``²`` (0xB2)
+    pasaba el filtro y hacía fallar ``float()`` con ValueError, que salía del reintento como error interno.
+    La forma de fecha (RFC 9110) se ignoraba y se usaba el backoff propio.
+    """
+    value = value.strip()
+    if not value:
+        return None
+    if value.isascii() and value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - (now or datetime.now(UTC))).total_seconds())
+
+
 class Retrier:
     """Reintenta errores de red y respuestas 429/5xx con backoff exponencial y jitter, respetando ``Retry-After``.
 
@@ -65,9 +88,9 @@ class Retrier:
 
     def _delay(self, attempt: int, response: httpx2.Response | None = None) -> float:
         if response is not None:
-            retry_after = response.headers.get("retry-after", "")
-            if retry_after.isdigit():
-                return min(float(retry_after), self.max_delay)
+            retry_after = retry_after_seconds(response.headers.get("retry-after", ""))
+            if retry_after is not None:
+                return min(retry_after, self.max_delay)
         backoff = self.base_delay * (2.0 ** (attempt - 1))
         return min(backoff + random.uniform(0, self.base_delay), self.max_delay)  # noqa: S311 - jitter, no cripto
 

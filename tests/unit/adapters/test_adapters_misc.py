@@ -118,7 +118,9 @@ async def test_binary_and_structured_formats() -> None:
 async def test_cyclonedx_sbom() -> None:
     report = sample_audit()
     lodash = PackageRef(Ecosystem.NPM, "@scope/lodash", "4.17.15")
-    v4 = replace(vuln("V4-1", Severity.CRITICAL), cvss_vector="CVSS:4.0/AV:N", cwe_ids=("CWE-79", "NVD-CWE-Other"))
+    v4 = replace(
+        vuln("V4-1", Severity.CRITICAL), cvss_vector="CVSS:4.0/AV:N", cwe_ids=("CWE-79", "NVD-CWE-Other", "CWE-\u00b2")
+    )
     v3 = replace(vuln("V3-1"), cvss_vector="CVSS:3.0/AV:N", cvss_score=7.5, published=NOW)
     report = replace(report, packages=(*report.packages, assessment(lodash, v4, v3, dev=True)))
     sbom = json.loads((await RENDERER.render(report, ReportFormat.CYCLONEDX)).content)
