@@ -50,7 +50,8 @@ class GitHubRepositorySource:
             raise UpstreamError(SOURCE, "token rechazado (401); revisa GITHUB_TOKEN")
         if status == 429 or (status == 403 and response.headers.get("x-ratelimit-remaining") == "0"):
             reset = response.headers.get("x-ratelimit-reset", "")
-            retry = max(0.0, float(reset) - time.time()) if reset.isdigit() else None
+            # isascii(): isdigit() admite "²" (cabeceras latin-1) y float() fallaría con ValueError.
+            retry = max(0.0, float(reset) - time.time()) if reset.isascii() and reset.isdigit() else None
             raise RateLimited(SOURCE, "límite de peticiones agotado; configura GITHUB_TOKEN", retry_after=retry)
         if status == 403:
             raise UpstreamError(SOURCE, f"acceso denegado a {what} (403)")

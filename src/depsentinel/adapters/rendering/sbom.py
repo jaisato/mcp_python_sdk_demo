@@ -69,7 +69,10 @@ def build_cyclonedx(audit: Audit, *, product_version: str) -> dict[str, Any]:
         if vuln.aliases:
             item["references"] = [{"id": alias, "source": {"name": "OSV alias"}} for alias in vuln.aliases]
         if vuln.cwe_ids:
-            cwes = [int(c.split("-", 1)[1]) for c in vuln.cwe_ids if c.upper().startswith("CWE-") and c[4:].isdigit()]
+            # isascii(): los CWE vienen de OSV y "CWE-²" pasaba isdigit() pero int() lanzaba ValueError.
+            cwes = [
+                int(c[4:]) for c in vuln.cwe_ids if c.upper().startswith("CWE-") and c[4:].isascii() and c[4:].isdigit()
+            ]
             if cwes:
                 item["cwes"] = cwes
         if vuln.fixed_versions:
