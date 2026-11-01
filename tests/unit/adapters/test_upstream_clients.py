@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import httpx2
 import pytest
 
 from depsentinel.adapters.depsdev.client import DepsDevLicenseSource, license_expression
-from depsentinel.adapters.github.client import GitHubRepositorySource, github_headers
+from depsentinel.adapters.github.client import MAX_RETRY_AFTER_SECONDS, GitHubRepositorySource, github_headers
 from depsentinel.adapters.http import Retrier, build_client, json_body, retry_after_seconds
 from depsentinel.adapters.osv.client import OsvVulnerabilitySource, merge_aliases, parse_osv
 from depsentinel.application.errors import NotFound, RateLimited, UpstreamError
@@ -182,6 +183,16 @@ async def test_github_rate_limit_ignores_non_ascii_reset() -> None:
         with pytest.raises(RateLimited) as info:
             await GitHubRepositorySource(client, Retrier(attempts=1)).resolve_ref(WEBAPP, "main")
     assert info.value.retry_after is None
+
+
+async def test_github_rate_limit_caps_absurd_reset() -> None:
+    # float() de 309 dígitos o más devuelve inf y entrypoints/http/errors.py hace int() al emitir Retry-After.
+    headers = [(b"x-ratelimit-remaining", b"0"), (b"x-ratelimit-reset", b"9" * 400)]
+    async with mock_client(lambda r: httpx2.Response(403, headers=headers)) as client:
+        with pytest.raises(RateLimited) as info:
+            await GitHubRepositorySource(client, Retrier(attempts=1)).resolve_ref(WEBAPP, "main")
+    assert info.value.retry_after == MAX_RETRY_AFTER_SECONDS
+    assert info.value.retry_after is not None and math.isfinite(info.value.retry_after)
 
 
 @pytest.mark.parametrize("payload", [{"default_branch": None}, {"default_branch": "../evil"}, ["no", "es", "objeto"]])
