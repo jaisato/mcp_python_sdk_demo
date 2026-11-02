@@ -49,6 +49,10 @@ def retry_after_seconds(value: str, *, now: datetime | None = None) -> float | N
     ``str.isdigit()`` acepta dígitos no ASCII: httpx decodifica las cabeceras como latin-1 y un ``²`` (0xB2)
     pasaba el filtro y hacía fallar ``float()`` con ValueError, que salía del reintento como error interno.
     La forma de fecha (RFC 9110) se ignoraba y se usaba el backoff propio.
+
+    Una fecha con un año, día u hora absurdos (``Sun, 01 Nov 99999999999999999999 12:00:00 GMT``) hace que
+    ``parsedate_to_datetime`` lance ``OverflowError`` (el número no cabe en el entero de C de ``datetime``), y una
+    zona horaria enorme lo mismo desde ``timedelta``: también se ignora en vez de romper el reintento.
     """
     value = value.strip()
     if not value:
@@ -57,7 +61,7 @@ def retry_after_seconds(value: str, *, now: datetime | None = None) -> float | N
         return float(value)
     try:
         when = parsedate_to_datetime(value)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
