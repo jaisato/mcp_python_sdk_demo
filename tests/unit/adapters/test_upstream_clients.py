@@ -88,6 +88,35 @@ def test_retry_after_seconds(value: str, expected: float | None) -> None:
     assert retry_after_seconds(value, now=now) == expected
 
 
+HUGE = "9" * 25
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # OverflowError en datetime(): el número no cabe en el entero de C.
+        f"Sun, 01 Nov {HUGE} 12:00:00 GMT",
+        f"Sun, {HUGE} Nov 2026 12:00:00 GMT",
+        f"Sun, 01 Nov 2026 {HUGE}:00:00 GMT",
+        f"Sun, 01 Nov 2026 12:{HUGE}:00 GMT",
+        f"Sun, 01 Nov 2026 12:00:{HUGE} GMT",
+        f"Sunday, 01-Nov-{HUGE} 12:00:00 GMT",
+        f"Sun Nov  1 12:00:00 {HUGE}",
+        # OverflowError en timedelta(): desfase horario enorme.
+        f"Sun, 01 Nov 2026 12:00:00 +{HUGE}",
+        f"Sun, 01 Nov 2026 12:00:00 -{HUGE}",
+        # ValueError, ya ignorados: año fuera de rango, desfase de más de 24 h, más de 4300 dígitos.
+        "Sun, 01 Nov 10000 12:00:00 GMT",
+        "Sun, 01 Nov 2026 12:00:00 +9999",
+        "Sun, 01 Nov " + "9" * 5000 + " 12:00:00 GMT",
+    ],
+)
+def test_retry_after_seconds_ignores_absurd_dates(value: str) -> None:
+    from datetime import UTC, datetime
+
+    assert retry_after_seconds(value, now=datetime(2026, 11, 1, 12, 0, 0, tzinfo=UTC)) is None
+
+
 async def test_retrier_survives_non_ascii_retry_after() -> None:
     calls: list[int] = []
 
@@ -100,6 +129,27 @@ async def test_retrier_survives_non_ascii_retry_after() -> None:
     async with mock_client(handler) as client:
         response = await RETRIER.send(client, "GET", "/x", source="test")
     assert response.status_code == 200 and len(calls) == 2
+
+
+async def test_retrier_survives_absurd_retry_after_date() -> None:
+    calls: list[int] = []
+    delays: list[float] = []
+
+    async def record(delay: float) -> None:
+        delays.append(delay)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx2.Response(429, headers={"retry-after": f"Sun, 01 Nov {HUGE} 12:00:00 GMT"})
+        return httpx2.Response(200, json={"ok": True})
+
+    retrier = Retrier(attempts=3, base_delay=0.1, sleep=record)
+    async with mock_client(handler) as client:
+        response = await retrier.send(client, "GET", "/x", source="test")
+    # Sin Retry-After utilizable se usa el backoff propio (0.1 s + jitter) en vez de salir con OverflowError.
+    assert response.status_code == 200 and len(calls) == 2
+    assert len(delays) == 1 and 0.1 <= delays[0] <= 0.2
 
 
 async def test_retrier_gives_up() -> None:
