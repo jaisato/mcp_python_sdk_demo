@@ -3,7 +3,10 @@
 Un usuario con ``watches:write`` elige la URL a la que el servidor hará POST. Sin control, podría apuntar a
 servicios internos (``http://postgres:5432``, metadatos de la nube en ``169.254.169.254``...). Se exige HTTPS y que
 TODAS las IP a las que resuelve el host sean públicas; se comprueba al crear la vigilancia y otra vez antes de
-cada envío (el DNS puede cambiar). ``allow_private`` solo existe para desarrollo y los tests e2e.
+cada envío (el DNS puede cambiar), y el envío se conecta a la IP comprobada (``resolve``) en vez de dejar que el
+cliente HTTP vuelva a resolver el nombre: con un DNS de TTL 0, la comprobación podía recibir una IP pública y la
+conexión, un instante después, ``127.0.0.1`` (DNS rebinding). ``allow_private`` solo existe para desarrollo y los
+tests e2e.
 """
 
 from __future__ import annotations
@@ -48,6 +51,10 @@ class UrlGuard:
         self._resolver = resolver
 
     async def check(self, url: str) -> None:
+        await self.resolve(url)
+
+    async def resolve(self, url: str) -> str | None:
+        """Valida ``url`` y devuelve la IP comprobada a la que conectar (``None`` con ``allow_private``)."""
         parts = urlsplit(url)
         if parts.scheme != "https" and not (self._allow_private and parts.scheme == "http"):
             raise InvalidInput("el destino de la alerta debe usar https")
@@ -55,7 +62,7 @@ class UrlGuard:
         if not host:
             raise InvalidInput("el destino de la alerta no tiene host")
         if self._allow_private:
-            return
+            return None
         port = parts.port or (443 if parts.scheme == "https" else 80)
         try:
             addresses = await self._resolver(host, port)
@@ -63,7 +70,8 @@ class UrlGuard:
             raise InvalidInput(f"no se puede resolver el host {host!r}") from None
         if not addresses:
             raise InvalidInput(f"el host {host!r} no resuelve a ninguna IP")
-        for address in addresses:
-            ip = ipaddress.ip_address(address.split("%", 1)[0])
+        checked = [ipaddress.ip_address(address.split("%", 1)[0]) for address in addresses]
+        for ip in checked:
             if not _is_public(ip):
                 raise InvalidInput(f"el host {host!r} resuelve a una IP no pública ({ip}); destino rechazado")
+        return str(checked[0])

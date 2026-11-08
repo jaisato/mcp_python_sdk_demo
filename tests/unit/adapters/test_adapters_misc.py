@@ -13,7 +13,7 @@ from syrupy.assertion import SnapshotAssertion
 
 from depsentinel.adapters.cache import CachedLicenseSource, CachedVulnerabilitySource, MemoryCache
 from depsentinel.adapters.http import Retrier, build_client
-from depsentinel.adapters.notify.channels import ChannelNotifier, alert_payload, sign, slack_payload
+from depsentinel.adapters.notify.channels import ChannelNotifier, alert_payload, pinned_request, sign, slack_payload
 from depsentinel.adapters.notify.ssrf import UrlGuard, system_resolver
 from depsentinel.adapters.policies.codec import YamlPolicyCodec, load_builtin_policies
 from depsentinel.adapters.rendering.renderer import JinjaReportRenderer, md_escape
@@ -266,6 +266,48 @@ async def test_webhook_is_signed_and_slack_is_formatted() -> None:
     assert slack["text"].startswith("DepSentinel") and "Informe" in slack["blocks"][0]["text"]["text"]
     assert alert_payload(make_alert())["new_findings_total"] == 1
     assert slack_payload(make_alert())["text"]
+
+
+async def test_send_connects_to_the_validated_ip() -> None:
+    # DNS rebinding: con TTL 0, la comprobación recibía una IP pública y la conexión (el cliente HTTP volvía a
+    # resolver) 127.0.0.1. Ahora se resuelve una vez por envío y se conecta a esa IP.
+    answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+    lookups: list[str] = []
+
+    async def rebinding(host: str, port: int) -> list[str]:
+        lookups.append(host)
+        return next(answers)
+
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(204)
+
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), UrlGuard(resolver=rebinding), signing_secret="s")
+        await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com:8443/h?x=1"), make_alert())
+
+    assert lookups == ["hooks.example.com"]
+    sent = requests[0]
+    assert (sent.url.host, sent.url.port, sent.url.path, sent.url.query) == ("93.184.216.34", 8443, "/h", b"x=1")
+    assert sent.headers["host"] == "hooks.example.com:8443"
+    assert sent.extensions["sni_hostname"] == "hooks.example.com"
+
+
+def test_pinned_request_keeps_the_name_for_host_and_sni() -> None:
+    url, headers, extensions = pinned_request("https://Bücher.example/x", "2606:2800:220:1::248")
+    assert url == "https://[2606:2800:220:1::248]/x"
+    assert headers == {"Host": "xn--bcher-kva.example"}
+    assert extensions == {"sni_hostname": "xn--bcher-kva.example"}
+    # allow_private (desarrollo): sin IP fijada, la URL tal cual.
+    assert pinned_request("http://webhook-sink:8082/hooks/x", None) == ("http://webhook-sink:8082/hooks/x", {}, {})
+
+
+async def test_url_guard_resolve_returns_the_checked_address() -> None:
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": ["93.184.216.34", "2606:2800:220:1::248"]}))
+    assert await guard.resolve("https://hooks.example.com/x") == "93.184.216.34"
+    assert await UrlGuard(allow_private=True).resolve("http://webhook-sink:8082/hooks/x") is None
 
 
 async def test_send_rechecks_destination() -> None:

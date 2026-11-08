@@ -49,6 +49,21 @@ def alert_payload(alert: Alert) -> dict[str, Any]:
     }
 
 
+def pinned_request(url: str, address: str | None) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """URL, cabeceras y extensiones para enviar a ``address`` sin que el cliente vuelva a resolver ``url``.
+
+    La URL apunta a la IP ya validada; ``Host`` conserva el nombre original y la extensión ``sni_hostname`` hace
+    que el handshake TLS lo envíe y verifique el certificado contra él, no contra la IP. Sin ``address``
+    (``allow_private`` en desarrollo) se envía a la URL tal cual.
+    """
+    if address is None:
+        return url, {}, {}
+    parsed = httpx2.URL(url)
+    hostname = parsed.raw_host.decode("ascii")
+    host_header = f"{hostname}:{parsed.port}" if parsed.port else hostname
+    return str(parsed.copy_with(host=address)), {"Host": host_header}, {"sni_hostname": hostname}
+
+
 def slack_payload(alert: Alert) -> dict[str, Any]:
     text = alert.summary(limit=10)
     return {
@@ -69,9 +84,10 @@ class ChannelNotifier:
 
     async def send(self, channel: Channel, alert: Alert) -> None:
         try:
-            await self._guard.check(channel.url)
+            address = await self._guard.resolve(channel.url)
         except InvalidInput as exc:
             raise UpstreamError(channel.kind.value, exc.message) from None
+        target, pin_headers, extensions = pinned_request(channel.url, address)
         if channel.kind is ChannelKind.SLACK:
             body = json.dumps(slack_payload(alert)).encode()
             headers = {"Content-Type": "application/json"}
@@ -85,8 +101,15 @@ class ChannelNotifier:
                 TIMESTAMP_HEADER: timestamp,
                 SIGNATURE_HEADER: sign(self._secret, timestamp, body),
             }
+        headers.update(pin_headers)
         response = await self._retrier.send(
-            self._client, "POST", channel.url, source=channel.kind.value, content=body, headers=headers
+            self._client,
+            "POST",
+            target,
+            source=channel.kind.value,
+            content=body,
+            headers=headers,
+            extensions=extensions,
         )
         if response.status_code >= 300:
             raise UpstreamError(channel.kind.value, f"el destino respondió HTTP {response.status_code}")
