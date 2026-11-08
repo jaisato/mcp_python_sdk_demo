@@ -24,15 +24,19 @@ Resolver = Callable[[str, int], Awaitable[list[str]]]
 # Prefijo NAT64 bien conocido (RFC 6052): ``ipaddress`` lo considera global, pero en una red con NAT64 la
 # dirección ``64:ff9b::7f00:1`` llega a 127.0.0.1. Se comprueba la IPv4 que lleva embebida.
 _NAT64_WKP = ipaddress.IPv6Network("64:ff9b::/96")
+# IPv4-compatible (RFC 4291, obsoleto): ``ipaddress`` también da por global ``::a9fe:a9fe``, que lleva dentro
+# 169.254.169.254. ``::`` y ``::1`` caen aquí, pero ya no son globales y se rechazan antes.
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
 
 
 def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """``is_global`` y, para IPv6 que embeben una IPv4 (mapeada, 6to4, NAT64), que esa IPv4 también lo sea."""
+    """``is_global`` y, para IPv6 que embeben una IPv4 (mapeada, 6to4, NAT64, IPv4-compatible), que esa IPv4
+    también lo sea."""
     if not ip.is_global:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
         embedded = ip.ipv4_mapped or ip.sixtofour
-        if embedded is None and ip in _NAT64_WKP:
+        if embedded is None and (ip in _NAT64_WKP or ip in _IPV4_COMPATIBLE):
             embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         if embedded is not None and not embedded.is_global:
             return False

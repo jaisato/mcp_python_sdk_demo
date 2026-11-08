@@ -195,6 +195,7 @@ def resolver(mapping: dict[str, list[str]]):  # type: ignore[no-untyped-def]
         ("https://empty.example.com/x", "ninguna IP"),
         ("https://nat64.example.com/x", "no pública"),
         ("https://mapped.example.com/x", "no pública"),
+        ("https://compat.example.com/x", "no pública"),
     ],
 )
 async def test_url_guard_blocks_ssrf(url: str, message: str) -> None:
@@ -206,6 +207,7 @@ async def test_url_guard_blocks_ssrf(url: str, message: str) -> None:
                 "empty.example.com": [],
                 "nat64.example.com": ["64:ff9b::a9fe:a9fe"],
                 "mapped.example.com": ["::ffff:127.0.0.1"],
+                "compat.example.com": ["::a9fe:a9fe"],
             }
         )
     )
@@ -217,10 +219,11 @@ async def test_url_guard_allows_public_and_private_in_dev() -> None:
     await UrlGuard(resolver=resolver({"hooks.example.com": ["93.184.216.34", "2606:2800:220:1::248"]})).check(
         "https://hooks.example.com/x"
     )
-    # NAT64 hacia una IPv4 pública sigue permitido.
+    # NAT64 o IPv4-compatible hacia una IPv4 pública siguen permitidos.
     await UrlGuard(resolver=resolver({"hooks.example.com": ["64:ff9b::5db8:d822"]})).check(
         "https://hooks.example.com/x"
     )
+    await UrlGuard(resolver=resolver({"hooks.example.com": ["::5db8:d822"]})).check("https://hooks.example.com/x")
     await UrlGuard(allow_private=True).check("http://webhook-sink:8082/hooks/x")
     assert await system_resolver("localhost", 80)
 
