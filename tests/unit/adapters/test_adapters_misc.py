@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import socket
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -13,7 +15,7 @@ from syrupy.assertion import SnapshotAssertion
 
 from depsentinel.adapters.cache import CachedLicenseSource, CachedVulnerabilitySource, MemoryCache
 from depsentinel.adapters.http import Retrier, build_client
-from depsentinel.adapters.notify.channels import ChannelNotifier, alert_payload, sign, slack_payload
+from depsentinel.adapters.notify.channels import ChannelNotifier, alert_payload, pinned_request, sign, slack_payload
 from depsentinel.adapters.notify.ssrf import UrlGuard, system_resolver
 from depsentinel.adapters.policies.codec import YamlPolicyCodec, load_builtin_policies
 from depsentinel.adapters.rendering.renderer import JinjaReportRenderer, md_escape
@@ -195,6 +197,7 @@ def resolver(mapping: dict[str, list[str]]):  # type: ignore[no-untyped-def]
         ("https://empty.example.com/x", "ninguna IP"),
         ("https://nat64.example.com/x", "no pública"),
         ("https://mapped.example.com/x", "no pública"),
+        ("https://compat.example.com/x", "no pública"),
     ],
 )
 async def test_url_guard_blocks_ssrf(url: str, message: str) -> None:
@@ -206,6 +209,7 @@ async def test_url_guard_blocks_ssrf(url: str, message: str) -> None:
                 "empty.example.com": [],
                 "nat64.example.com": ["64:ff9b::a9fe:a9fe"],
                 "mapped.example.com": ["::ffff:127.0.0.1"],
+                "compat.example.com": ["::a9fe:a9fe"],
             }
         )
     )
@@ -217,10 +221,11 @@ async def test_url_guard_allows_public_and_private_in_dev() -> None:
     await UrlGuard(resolver=resolver({"hooks.example.com": ["93.184.216.34", "2606:2800:220:1::248"]})).check(
         "https://hooks.example.com/x"
     )
-    # NAT64 hacia una IPv4 pública sigue permitido.
+    # NAT64 o IPv4-compatible hacia una IPv4 pública siguen permitidos.
     await UrlGuard(resolver=resolver({"hooks.example.com": ["64:ff9b::5db8:d822"]})).check(
         "https://hooks.example.com/x"
     )
+    await UrlGuard(resolver=resolver({"hooks.example.com": ["::5db8:d822"]})).check("https://hooks.example.com/x")
     await UrlGuard(allow_private=True).check("http://webhook-sink:8082/hooks/x")
     assert await system_resolver("localhost", 80)
 
@@ -266,6 +271,193 @@ async def test_webhook_is_signed_and_slack_is_formatted() -> None:
     assert slack["text"].startswith("DepSentinel") and "Informe" in slack["blocks"][0]["text"]["text"]
     assert alert_payload(make_alert())["new_findings_total"] == 1
     assert slack_payload(make_alert())["text"]
+
+
+async def test_send_connects_to_the_validated_ip() -> None:
+    # DNS rebinding: con TTL 0, la comprobación recibía una IP pública y la conexión (el cliente HTTP volvía a
+    # resolver) 127.0.0.1. Ahora se resuelve una vez por envío y se conecta a esa IP.
+    answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+    lookups: list[str] = []
+
+    async def rebinding(host: str, port: int) -> list[str]:
+        lookups.append(host)
+        return next(answers)
+
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(204)
+
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), UrlGuard(resolver=rebinding), signing_secret="s")
+        await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com:8443/h?x=1"), make_alert())
+
+    assert lookups == ["hooks.example.com"]
+    sent = requests[0]
+    assert (sent.url.host, sent.url.port, sent.url.path, sent.url.query) == ("93.184.216.34", 8443, "/h", b"x=1")
+    assert sent.headers["host"] == "hooks.example.com:8443"
+    assert sent.extensions["sni_hostname"] == "hooks.example.com"
+
+
+def test_pinned_request_keeps_the_name_for_host_and_sni() -> None:
+    url, headers, extensions = pinned_request("https://Bücher.example/x", "2606:2800:220:1::248")
+    assert url == "https://[2606:2800:220:1::248]/x"
+    assert headers == {"Host": "xn--bcher-kva.example", "Connection": "close"}
+    assert extensions == {"sni_hostname": "xn--bcher-kva.example"}
+    # Un literal IPv6 va entre corchetes en Host (con su puerto), como lo pondría el cliente.
+    _, headers, extensions = pinned_request("https://[2606:2800:220:1::248]:8443/x", "2606:2800:220:1::248")
+    assert headers["Host"] == "[2606:2800:220:1::248]:8443"
+    assert extensions == {"sni_hostname": "2606:2800:220:1::248"}
+    # allow_private (desarrollo): sin IP fijada, la URL tal cual.
+    assert pinned_request("http://webhook-sink:8082/hooks/x", None) == ("http://webhook-sink:8082/hooks/x", {}, {})
+
+
+async def test_url_guard_resolve_returns_the_checked_address() -> None:
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": ["93.184.216.34", "2606:2800:220:1::248"]}))
+    assert await guard.resolve("https://hooks.example.com/x") == ["93.184.216.34", "2606:2800:220:1::248"]
+    assert await UrlGuard(allow_private=True).resolve("http://webhook-sink:8082/hooks/x") is None
+
+
+async def test_pinned_connections_are_not_shared_between_hostnames() -> None:
+    # El pool del cliente agrupa las conexiones por el origen de la URL (la IP fijada) y no mira sni_hostname:
+    # sin ``Connection: close``, la conexión TLS verificada para a.example servía después la alerta de b.example
+    # sin comprobar su certificado. Servidor real: MockTransport no tiene pool.
+    served: list[tuple[int, str]] = []  # (número de conexión, Host)
+    connections = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        number = connections
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                host = next(line[5:].strip() for line in head.split(b"\r\n") if line.lower().startswith(b"host:"))
+                served.append((number, host.decode()))
+                writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+                await writer.drain()
+        except asyncio.IncompleteReadError:  # el cliente ha cerrado la conexión
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, build_client() as client:
+        for name in ("a.example", "b.example"):
+            url, headers, extensions = pinned_request(f"http://{name}:{port}/hook", "127.0.0.1")
+            assert (await client.get(url, headers=headers, extensions=extensions)).status_code == 204
+
+    assert served == [(1, f"a.example:{port}"), (2, f"b.example:{port}")]
+
+
+async def test_system_resolver_keeps_the_order_of_getaddrinfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    # El sistema devuelve primero las IP que puede alcanzar (RFC 6724) y el envío se conecta a la primera.
+    # Ordenadas como texto, "2606:..." iba delante de "93...": sin salida IPv6 la alerta no llegaba nunca.
+    async def getaddrinfo(host: str, port: int, **_: object) -> list[tuple[object, ...]]:
+        v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1::248", port, 0, 0))
+        return [v4, v6, v4]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
+    assert await system_resolver("hooks.example.com", 443) == ["93.184.216.34", "2606:2800:220:1::248"]
+    assert await UrlGuard().resolve("https://hooks.example.com/x") == ["93.184.216.34", "2606:2800:220:1::248"]
+
+
+TWO_ADDRESSES = ["93.184.216.34", "93.184.216.35"]
+
+
+async def no_sleep(_: float) -> None:
+    return None
+
+
+async def test_send_falls_back_to_the_next_validated_address() -> None:
+    # El envío va a una URL con la IP, así que todos los reintentos iban a la primera aunque no aceptara
+    # conexiones. Ahora pasa a la siguiente IP validada, sin volver a resolver el nombre (sería reabrir el DNS
+    # rebinding) y con el mismo Host, SNI y Connection.
+    lookups: list[str] = []
+
+    async def lookup(host: str, port: int) -> list[str]:
+        lookups.append(host)
+        return TWO_ADDRESSES
+
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if request.url.host == TWO_ADDRESSES[0]:
+            raise httpx2.ConnectError("connection refused", request=request)
+        return httpx2.Response(204)
+
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), UrlGuard(resolver=lookup), signing_secret="s")
+        await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    assert lookups == ["hooks.example.com"]
+    assert [request.url.host for request in requests] == TWO_ADDRESSES
+    delivered = requests[1]
+    assert (delivered.headers["host"], delivered.headers["connection"]) == ("hooks.example.com", "close")
+    assert delivered.extensions["sni_hostname"] == "hooks.example.com"
+    assert delivered.content == requests[0].content
+
+
+async def test_send_fails_when_no_validated_address_accepts_connections() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        raise httpx2.ConnectTimeout("timed out", request=request)
+
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": TWO_ADDRESSES}))
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=2, sleep=no_sleep), guard, signing_secret="s")
+        with pytest.raises(UpstreamError, match=r"sin respuesta tras 2 intentos \(ConnectTimeout\)"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    # Cada intento prueba todas las IP validadas, en su orden.
+    assert [request.url.host for request in requests] == TWO_ADDRESSES * 2
+
+
+@pytest.mark.parametrize("failure", ["http 500", "read timeout"])
+async def test_send_stays_on_the_address_it_connected_to(failure: str) -> None:
+    # Solo cambia de IP no llegar a conectar. Una respuesta de error del destino (un 500 se reintenta) o un
+    # fallo con la petición ya enviada se quedan en la misma: otra IP podría recibir la alerta por duplicado.
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if failure == "read timeout":
+            raise httpx2.ReadTimeout("no response", request=request)
+        return httpx2.Response(500)
+
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": TWO_ADDRESSES}))
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=2, sleep=no_sleep), guard, signing_secret="s")
+        with pytest.raises(UpstreamError, match="HTTP 500" if failure == "http 500" else "ReadTimeout"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    assert [request.url.host for request in requests] == [TWO_ADDRESSES[0]] * 2
+
+
+async def test_send_tries_a_bounded_number_of_addresses() -> None:
+    # Cuántas IP devuelve el DNS lo decide quien controla el dominio, y cada una que no contesta gasta el plazo
+    # de conexión entero: se validan todas, pero solo se prueban las primeras.
+    many = [f"93.184.216.{last}" for last in range(1, 21)]
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        raise httpx2.ConnectError("connection refused", request=request)
+
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": many}))
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), guard, signing_secret="s")
+        with pytest.raises(UpstreamError, match="sin respuesta"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    assert [request.url.host for request in requests] == many[:4]
 
 
 async def test_send_rechecks_destination() -> None:

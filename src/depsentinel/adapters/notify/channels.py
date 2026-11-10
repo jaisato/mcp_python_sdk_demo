@@ -21,6 +21,9 @@ SIGNATURE_HEADER = "X-DepSentinel-Signature"
 TIMESTAMP_HEADER = "X-DepSentinel-Timestamp"
 EVENT_HEADER = "X-DepSentinel-Event"
 DELIVERY_HEADER = "X-DepSentinel-Delivery"
+# IP validadas que se prueban en cada intento de envío. Cada una que no contesta gasta el plazo de conexión
+# entero, y cuántas devuelve el DNS lo decide quien controla el dominio del destino.
+MAX_PINNED_ADDRESSES = 4
 
 
 def sign(secret: str, timestamp: str, body: bytes) -> str:
@@ -49,6 +52,29 @@ def alert_payload(alert: Alert) -> dict[str, Any]:
     }
 
 
+def pinned_request(url: str, address: str | None) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """URL, cabeceras y extensiones para enviar a ``address`` sin que el cliente vuelva a resolver ``url``.
+
+    La URL apunta a la IP ya validada; ``Host`` conserva el nombre original y la extensión ``sni_hostname`` hace
+    que el handshake TLS lo envíe y verifique el certificado contra él, no contra la IP. Sin ``address``
+    (``allow_private`` en desarrollo) se envía a la URL tal cual.
+
+    ``Connection: close`` es parte del fijado: el pool del cliente agrupa las conexiones por el origen de la URL,
+    que aquí es la IP, y no mira ``sni_hostname``. Una conexión que quedara abierta, verificada con el certificado
+    de un nombre, serviría la siguiente alerta para otro nombre que resuelva a la misma IP sin comprobar el suyo.
+    """
+    if address is None:
+        return url, {}, {}
+    parsed = httpx2.URL(url)
+    headers = {
+        # ``netloc`` es lo que el cliente pondría en Host: el nombre (IDNA), el puerto si no es el de por defecto
+        # y los corchetes de un literal IPv6.
+        "Host": parsed.netloc.decode("ascii"),
+        "Connection": "close",
+    }
+    return str(parsed.copy_with(host=address)), headers, {"sni_hostname": parsed.raw_host.decode("ascii")}
+
+
 def slack_payload(alert: Alert) -> dict[str, Any]:
     text = alert.summary(limit=10)
     return {
@@ -69,9 +95,14 @@ class ChannelNotifier:
 
     async def send(self, channel: Channel, alert: Alert) -> None:
         try:
-            await self._guard.check(channel.url)
+            addresses = await self._guard.resolve(channel.url)
         except InvalidInput as exc:
             raise UpstreamError(channel.kind.value, exc.message) from None
+        # Una URL por IP validada: si no se logra conectar a una se pasa a la siguiente sin volver a resolver el
+        # nombre. Host, SNI y Connection salen de la URL original y son los mismos para todas.
+        pinned: list[str | None] = list(addresses[:MAX_PINNED_ADDRESSES]) if addresses else [None]
+        targets = [pinned_request(channel.url, address) for address in pinned]
+        target, pin_headers, extensions = targets[0]
         if channel.kind is ChannelKind.SLACK:
             body = json.dumps(slack_payload(alert)).encode()
             headers = {"Content-Type": "application/json"}
@@ -85,8 +116,16 @@ class ChannelNotifier:
                 TIMESTAMP_HEADER: timestamp,
                 SIGNATURE_HEADER: sign(self._secret, timestamp, body),
             }
+        headers.update(pin_headers)
         response = await self._retrier.send(
-            self._client, "POST", channel.url, source=channel.kind.value, content=body, headers=headers
+            self._client,
+            "POST",
+            target,
+            source=channel.kind.value,
+            fallback_urls=[url for url, _, _ in targets[1:]],
+            content=body,
+            headers=headers,
+            extensions=extensions,
         )
         if response.status_code >= 300:
             raise UpstreamError(channel.kind.value, f"el destino respondió HTTP {response.status_code}")
