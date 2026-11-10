@@ -315,7 +315,7 @@ def test_pinned_request_keeps_the_name_for_host_and_sni() -> None:
 
 async def test_url_guard_resolve_returns_the_checked_address() -> None:
     guard = UrlGuard(resolver=resolver({"hooks.example.com": ["93.184.216.34", "2606:2800:220:1::248"]}))
-    assert await guard.resolve("https://hooks.example.com/x") == "93.184.216.34"
+    assert await guard.resolve("https://hooks.example.com/x") == ["93.184.216.34", "2606:2800:220:1::248"]
     assert await UrlGuard(allow_private=True).resolve("http://webhook-sink:8082/hooks/x") is None
 
 
@@ -363,7 +363,101 @@ async def test_system_resolver_keeps_the_order_of_getaddrinfo(monkeypatch: pytes
 
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
     assert await system_resolver("hooks.example.com", 443) == ["93.184.216.34", "2606:2800:220:1::248"]
-    assert await UrlGuard().resolve("https://hooks.example.com/x") == "93.184.216.34"
+    assert await UrlGuard().resolve("https://hooks.example.com/x") == ["93.184.216.34", "2606:2800:220:1::248"]
+
+
+TWO_ADDRESSES = ["93.184.216.34", "93.184.216.35"]
+
+
+async def no_sleep(_: float) -> None:
+    return None
+
+
+async def test_send_falls_back_to_the_next_validated_address() -> None:
+    # El envío va a una URL con la IP, así que todos los reintentos iban a la primera aunque no aceptara
+    # conexiones. Ahora pasa a la siguiente IP validada, sin volver a resolver el nombre (sería reabrir el DNS
+    # rebinding) y con el mismo Host, SNI y Connection.
+    lookups: list[str] = []
+
+    async def lookup(host: str, port: int) -> list[str]:
+        lookups.append(host)
+        return TWO_ADDRESSES
+
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if request.url.host == TWO_ADDRESSES[0]:
+            raise httpx2.ConnectError("connection refused", request=request)
+        return httpx2.Response(204)
+
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), UrlGuard(resolver=lookup), signing_secret="s")
+        await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    assert lookups == ["hooks.example.com"]
+    assert [request.url.host for request in requests] == TWO_ADDRESSES
+    delivered = requests[1]
+    assert (delivered.headers["host"], delivered.headers["connection"]) == ("hooks.example.com", "close")
+    assert delivered.extensions["sni_hostname"] == "hooks.example.com"
+    assert delivered.content == requests[0].content
+
+
+async def test_send_fails_when_no_validated_address_accepts_connections() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        raise httpx2.ConnectTimeout("timed out", request=request)
+
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": TWO_ADDRESSES}))
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=2, sleep=no_sleep), guard, signing_secret="s")
+        with pytest.raises(UpstreamError, match=r"sin respuesta tras 2 intentos \(ConnectTimeout\)"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    # Cada intento prueba todas las IP validadas, en su orden.
+    assert [request.url.host for request in requests] == TWO_ADDRESSES * 2
+
+
+@pytest.mark.parametrize("failure", ["http 500", "read timeout"])
+async def test_send_stays_on_the_address_it_connected_to(failure: str) -> None:
+    # Solo cambia de IP no llegar a conectar. Una respuesta de error del destino (un 500 se reintenta) o un
+    # fallo con la petición ya enviada se quedan en la misma: otra IP podría recibir la alerta por duplicado.
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if failure == "read timeout":
+            raise httpx2.ReadTimeout("no response", request=request)
+        return httpx2.Response(500)
+
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": TWO_ADDRESSES}))
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=2, sleep=no_sleep), guard, signing_secret="s")
+        with pytest.raises(UpstreamError, match="HTTP 500" if failure == "http 500" else "ReadTimeout"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    assert [request.url.host for request in requests] == [TWO_ADDRESSES[0]] * 2
+
+
+async def test_send_tries_a_bounded_number_of_addresses() -> None:
+    # Cuántas IP devuelve el DNS lo decide quien controla el dominio, y cada una que no contesta gasta el plazo
+    # de conexión entero: se validan todas, pero solo se prueban las primeras.
+    many = [f"93.184.216.{last}" for last in range(1, 21)]
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        raise httpx2.ConnectError("connection refused", request=request)
+
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": many}))
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=1), guard, signing_secret="s")
+        with pytest.raises(UpstreamError, match="sin respuesta"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    assert [request.url.host for request in requests] == many[:4]
 
 
 async def test_send_rechecks_destination() -> None:

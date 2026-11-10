@@ -21,6 +21,9 @@ SIGNATURE_HEADER = "X-DepSentinel-Signature"
 TIMESTAMP_HEADER = "X-DepSentinel-Timestamp"
 EVENT_HEADER = "X-DepSentinel-Event"
 DELIVERY_HEADER = "X-DepSentinel-Delivery"
+# IP validadas que se prueban en cada intento de envío. Cada una que no contesta gasta el plazo de conexión
+# entero, y cuántas devuelve el DNS lo decide quien controla el dominio del destino.
+MAX_PINNED_ADDRESSES = 4
 
 
 def sign(secret: str, timestamp: str, body: bytes) -> str:
@@ -92,10 +95,14 @@ class ChannelNotifier:
 
     async def send(self, channel: Channel, alert: Alert) -> None:
         try:
-            address = await self._guard.resolve(channel.url)
+            addresses = await self._guard.resolve(channel.url)
         except InvalidInput as exc:
             raise UpstreamError(channel.kind.value, exc.message) from None
-        target, pin_headers, extensions = pinned_request(channel.url, address)
+        # Una URL por IP validada: si no se logra conectar a una se pasa a la siguiente sin volver a resolver el
+        # nombre. Host, SNI y Connection salen de la URL original y son los mismos para todas.
+        pinned: list[str | None] = list(addresses[:MAX_PINNED_ADDRESSES]) if addresses else [None]
+        targets = [pinned_request(channel.url, address) for address in pinned]
+        target, pin_headers, extensions = targets[0]
         if channel.kind is ChannelKind.SLACK:
             body = json.dumps(slack_payload(alert)).encode()
             headers = {"Content-Type": "application/json"}
@@ -115,6 +122,7 @@ class ChannelNotifier:
             "POST",
             target,
             source=channel.kind.value,
+            fallback_urls=[url for url, _, _ in targets[1:]],
             content=body,
             headers=headers,
             extensions=extensions,

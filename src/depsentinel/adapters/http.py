@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import random
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -99,11 +99,21 @@ class Retrier:
         return min(backoff + random.uniform(0, self.base_delay), self.max_delay)  # noqa: S311 - jitter, no cripto
 
     async def send(
-        self, client: httpx2.AsyncClient, method: str, url: str, *, source: str, **kwargs: Any
+        self,
+        client: httpx2.AsyncClient,
+        method: str,
+        url: str,
+        *,
+        source: str,
+        fallback_urls: Sequence[str] = (),
+        **kwargs: Any,
     ) -> httpx2.Response:
+        """``fallback_urls`` son otras URL del mismo destino (otra de sus IP): dentro de cada intento se pasa a la
+        siguiente solo si no se logra conectar. Una respuesta, sea cual sea su código, o un fallo con la petición
+        ya enviada no cambian de URL."""
         for attempt in range(1, self.attempts + 1):
             try:
-                response = await client.request(method, url, **kwargs)
+                response = await self._request(client, method, (url, *fallback_urls), **kwargs)
             except httpx2.TransportError as exc:
                 if attempt == self.attempts:
                     raise UpstreamError(
@@ -116,6 +126,16 @@ class Retrier:
                 continue
             return response
         raise AssertionError("inalcanzable")  # pragma: no cover
+
+    @staticmethod
+    async def _request(client: httpx2.AsyncClient, method: str, urls: Sequence[str], **kwargs: Any) -> httpx2.Response:
+        *earlier, last = urls
+        for url in earlier:
+            try:
+                return await client.request(method, url, **kwargs)
+            except (httpx2.ConnectError, httpx2.ConnectTimeout):
+                continue  # no se llegó a conectar: no se ha enviado nada y queda otra URL que probar
+        return await client.request(method, last, **kwargs)
 
 
 def json_body(response: httpx2.Response, source: str) -> Any:

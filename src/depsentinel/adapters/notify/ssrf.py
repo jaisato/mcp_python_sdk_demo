@@ -3,7 +3,7 @@
 Un usuario con ``watches:write`` elige la URL a la que el servidor hará POST. Sin control, podría apuntar a
 servicios internos (``http://postgres:5432``, metadatos de la nube en ``169.254.169.254``...). Se exige HTTPS y que
 TODAS las IP a las que resuelve el host sean públicas; se comprueba al crear la vigilancia y otra vez antes de
-cada envío (el DNS puede cambiar), y el envío se conecta a la IP comprobada (``resolve``) en vez de dejar que el
+cada envío (el DNS puede cambiar), y el envío se conecta a las IP comprobadas (``resolve``) en vez de dejar que el
 cliente HTTP vuelva a resolver el nombre: con un DNS de TTL 0, la comprobación podía recibir una IP pública y la
 conexión, un instante después, ``127.0.0.1`` (DNS rebinding). ``allow_private`` solo existe para desarrollo y los
 tests e2e.
@@ -46,9 +46,9 @@ def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 async def system_resolver(host: str, port: int) -> list[str]:
     """Las IP del host, sin repetir y en el orden de ``getaddrinfo``.
 
-    El orden importa desde que el envío se conecta a la primera (``UrlGuard.resolve``): el sistema pone delante
-    las que puede alcanzar (RFC 6724). Ordenadas como texto, un host con A y AAAA podía dar primero la IPv6 y, sin
-    salida IPv6 (lo normal en un contenedor), la alerta no llegaba nunca.
+    El orden importa desde que el envío las prueba una a una (``UrlGuard.resolve``): el sistema pone delante las
+    que puede alcanzar (RFC 6724). Ordenadas como texto, un host con A y AAAA podía dar primero la IPv6 y, sin
+    salida IPv6 (lo normal en un contenedor), cada envío empezaba por una dirección inalcanzable.
     """
     loop = asyncio.get_running_loop()
     infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -63,8 +63,12 @@ class UrlGuard:
     async def check(self, url: str) -> None:
         await self.resolve(url)
 
-    async def resolve(self, url: str) -> str | None:
-        """Valida ``url`` y devuelve la IP comprobada a la que conectar (``None`` con ``allow_private``)."""
+    async def resolve(self, url: str) -> list[str] | None:
+        """Valida ``url`` y devuelve las IP comprobadas, en el orden del resolver (``None`` con ``allow_private``).
+
+        El envío se conecta a la primera y, si no logra conectar, pasa a la siguiente: todas están validadas y no
+        hace falta volver a resolver el nombre.
+        """
         parts = urlsplit(url)
         if parts.scheme != "https" and not (self._allow_private and parts.scheme == "http"):
             raise InvalidInput("el destino de la alerta debe usar https")
@@ -84,4 +88,4 @@ class UrlGuard:
         for ip in checked:
             if not _is_public(ip):
                 raise InvalidInput(f"el host {host!r} resuelve a una IP no pública ({ip}); destino rechazado")
-        return str(checked[0])
+        return [str(ip) for ip in checked]
