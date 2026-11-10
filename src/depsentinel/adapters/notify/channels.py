@@ -55,13 +55,21 @@ def pinned_request(url: str, address: str | None) -> tuple[str, dict[str, str], 
     La URL apunta a la IP ya validada; ``Host`` conserva el nombre original y la extensión ``sni_hostname`` hace
     que el handshake TLS lo envíe y verifique el certificado contra él, no contra la IP. Sin ``address``
     (``allow_private`` en desarrollo) se envía a la URL tal cual.
+
+    ``Connection: close`` es parte del fijado: el pool del cliente agrupa las conexiones por el origen de la URL,
+    que aquí es la IP, y no mira ``sni_hostname``. Una conexión que quedara abierta, verificada con el certificado
+    de un nombre, serviría la siguiente alerta para otro nombre que resuelva a la misma IP sin comprobar el suyo.
     """
     if address is None:
         return url, {}, {}
     parsed = httpx2.URL(url)
-    hostname = parsed.raw_host.decode("ascii")
-    host_header = f"{hostname}:{parsed.port}" if parsed.port else hostname
-    return str(parsed.copy_with(host=address)), {"Host": host_header}, {"sni_hostname": hostname}
+    headers = {
+        # ``netloc`` es lo que el cliente pondría en Host: el nombre (IDNA), el puerto si no es el de por defecto
+        # y los corchetes de un literal IPv6.
+        "Host": parsed.netloc.decode("ascii"),
+        "Connection": "close",
+    }
+    return str(parsed.copy_with(host=address)), headers, {"sni_hostname": parsed.raw_host.decode("ascii")}
 
 
 def slack_payload(alert: Alert) -> dict[str, Any]:

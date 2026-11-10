@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import socket
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -301,8 +303,12 @@ async def test_send_connects_to_the_validated_ip() -> None:
 def test_pinned_request_keeps_the_name_for_host_and_sni() -> None:
     url, headers, extensions = pinned_request("https://Bücher.example/x", "2606:2800:220:1::248")
     assert url == "https://[2606:2800:220:1::248]/x"
-    assert headers == {"Host": "xn--bcher-kva.example"}
+    assert headers == {"Host": "xn--bcher-kva.example", "Connection": "close"}
     assert extensions == {"sni_hostname": "xn--bcher-kva.example"}
+    # Un literal IPv6 va entre corchetes en Host (con su puerto), como lo pondría el cliente.
+    _, headers, extensions = pinned_request("https://[2606:2800:220:1::248]:8443/x", "2606:2800:220:1::248")
+    assert headers["Host"] == "[2606:2800:220:1::248]:8443"
+    assert extensions == {"sni_hostname": "2606:2800:220:1::248"}
     # allow_private (desarrollo): sin IP fijada, la URL tal cual.
     assert pinned_request("http://webhook-sink:8082/hooks/x", None) == ("http://webhook-sink:8082/hooks/x", {}, {})
 
@@ -311,6 +317,53 @@ async def test_url_guard_resolve_returns_the_checked_address() -> None:
     guard = UrlGuard(resolver=resolver({"hooks.example.com": ["93.184.216.34", "2606:2800:220:1::248"]}))
     assert await guard.resolve("https://hooks.example.com/x") == "93.184.216.34"
     assert await UrlGuard(allow_private=True).resolve("http://webhook-sink:8082/hooks/x") is None
+
+
+async def test_pinned_connections_are_not_shared_between_hostnames() -> None:
+    # El pool del cliente agrupa las conexiones por el origen de la URL (la IP fijada) y no mira sni_hostname:
+    # sin ``Connection: close``, la conexión TLS verificada para a.example servía después la alerta de b.example
+    # sin comprobar su certificado. Servidor real: MockTransport no tiene pool.
+    served: list[tuple[int, str]] = []  # (número de conexión, Host)
+    connections = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        number = connections
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                host = next(line[5:].strip() for line in head.split(b"\r\n") if line.lower().startswith(b"host:"))
+                served.append((number, host.decode()))
+                writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+                await writer.drain()
+        except asyncio.IncompleteReadError:  # el cliente ha cerrado la conexión
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, build_client() as client:
+        for name in ("a.example", "b.example"):
+            url, headers, extensions = pinned_request(f"http://{name}:{port}/hook", "127.0.0.1")
+            assert (await client.get(url, headers=headers, extensions=extensions)).status_code == 204
+
+    assert served == [(1, f"a.example:{port}"), (2, f"b.example:{port}")]
+
+
+async def test_system_resolver_keeps_the_order_of_getaddrinfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    # El sistema devuelve primero las IP que puede alcanzar (RFC 6724) y el envío se conecta a la primera.
+    # Ordenadas como texto, "2606:..." iba delante de "93...": sin salida IPv6 la alerta no llegaba nunca.
+    async def getaddrinfo(host: str, port: int, **_: object) -> list[tuple[object, ...]]:
+        v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1::248", port, 0, 0))
+        return [v4, v6, v4]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
+    assert await system_resolver("hooks.example.com", 443) == ["93.184.216.34", "2606:2800:220:1::248"]
+    assert await UrlGuard().resolve("https://hooks.example.com/x") == "93.184.216.34"
 
 
 async def test_send_rechecks_destination() -> None:

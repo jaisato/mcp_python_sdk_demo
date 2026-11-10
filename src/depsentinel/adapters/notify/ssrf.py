@@ -44,9 +44,15 @@ def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 async def system_resolver(host: str, port: int) -> list[str]:
+    """Las IP del host, sin repetir y en el orden de ``getaddrinfo``.
+
+    El orden importa desde que el envío se conecta a la primera (``UrlGuard.resolve``): el sistema pone delante
+    las que puede alcanzar (RFC 6724). Ordenadas como texto, un host con A y AAAA podía dar primero la IPv6 y, sin
+    salida IPv6 (lo normal en un contenedor), la alerta no llegaba nunca.
+    """
     loop = asyncio.get_running_loop()
     infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return sorted({str(info[4][0]) for info in infos})
+    return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
 class UrlGuard:
