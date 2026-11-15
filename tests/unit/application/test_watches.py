@@ -42,6 +42,8 @@ async def test_create_and_manage_watch(watched: Harness) -> None:
         await watches.get(READER, watch.id)
     with pytest.raises(NotFound):
         await watches.delete(ADMIN, watch.id)
+    with pytest.raises(NotFound):
+        await watches.set_enabled(ADMIN, watch.id, True)
 
 
 @pytest.mark.parametrize(

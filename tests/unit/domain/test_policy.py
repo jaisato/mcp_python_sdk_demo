@@ -153,6 +153,9 @@ def test_yaml_timestamp_expiry_counts_as_its_day() -> None:
     assert not finding.waived
     assert "caducó el 2026-10-01" in finding.detail
     assert Policy.from_mapping(p.to_mapping()) == p
+    # Sin hora, yaml.safe_load da un date y se usa tal cual.
+    as_date = policy(exceptions=[{"id": "GHSA-aaaa-bbbb-cccc", "reason": "mitigado", "expires": date(2026, 10, 1)}])
+    assert as_date.exceptions == p.exceptions
 
 
 def test_exception_matches_aliases_and_package_scope() -> None:
