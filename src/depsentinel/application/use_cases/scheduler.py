@@ -8,8 +8,10 @@ si una muere a mitad, el lease caduca y otra réplica la retoma.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Any
 
 from depsentinel.application.errors import ApplicationError, UpstreamError
 from depsentinel.application.ports import (
@@ -76,32 +78,45 @@ class WatchRunner:
                 SYSTEM, watch.repository.full_name, watch.ref, watch.policy_name
             )
         except ApplicationError as exc:
-            failed = replace(watch, last_run_at=now, last_error=exc.message, next_run_at=self._next_run(watch, now))
-            async with self._uow() as uow:
-                await uow.watches.update(failed)
-                await uow.commit()
+            failed = await self._record(
+                watch, (), last_run_at=now, last_error=exc.message, next_run_at=self._next_run(watch, now)
+            )
             self._telemetry.watch_run(outcome="error")
             logger.warning("vigilancia %s fallida: %s", watch.id, exc.message)
             return WatchRun(failed, None, None, alerted=False, error=exc.message)
 
         diff = compare(previous, audit)
         deliveries = await self._notify(watch, audit, diff) if diff.worsened else ()
-        updated = replace(
+        updated = await self._record(
             watch,
+            deliveries,
             last_run_at=now,
             last_audit_id=audit.id,
             last_verdict=audit.verdict,
             last_error=None,
             next_run_at=self._next_run(watch, now),
         )
+        alerted = any(d.status == "sent" for d in deliveries)
+        self._telemetry.watch_run(outcome="alerted" if alerted else "ok")
+        return WatchRun(updated, audit, diff, alerted=alerted, deliveries=deliveries)
+
+    async def _record(self, watch: Watch, deliveries: Sequence[Delivery], **result: Any) -> Watch:
+        """Guarda el resultado de la ejecución sobre la vigilancia tal como está AHORA, no sobre la copia reservada.
+
+        Una auditoría tarda segundos: si mientras tanto alguien pausó la vigilancia, escribir la copia de antes la
+        reactivaba. Si la borró, no queda fila que actualizar ni a la que colgar las entregas (en Postgres, la clave
+        ajena de ``deliveries`` hacía fallar la transacción)."""
         async with self._uow() as uow:
+            current = await uow.watches.get(watch.id)
+            if current is None:
+                logger.info("la vigilancia %s se borró durante la ejecución; no se guarda el resultado", watch.id)
+                return replace(watch, **result)
+            updated = replace(current, **result)
             await uow.watches.update(updated)
             for delivery in deliveries:
                 await uow.deliveries.add(delivery)
             await uow.commit()
-        alerted = any(d.status == "sent" for d in deliveries)
-        self._telemetry.watch_run(outcome="alerted" if alerted else "ok")
-        return WatchRun(updated, audit, diff, alerted=alerted, deliveries=deliveries)
+        return updated
 
     async def _notify(self, watch: Watch, audit: Audit, diff: AuditDiff) -> tuple[Delivery, ...]:
         report_url = f"{self._public_base_url}/api/v1/audits/{audit.id}/report.html" if self._public_base_url else None
