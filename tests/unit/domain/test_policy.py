@@ -192,6 +192,30 @@ def test_license_findings(license_expr: str | None, kind: FindingKind, action: A
     assert (finding.kind, finding.action) == (kind, action)
 
 
+@pytest.mark.parametrize(
+    ("listed", "license_expr"),
+    [
+        ("GPL-3.0", "GPL-3.0-only"),  # identificador obsoleto en la política
+        ("GPL-3.0", "GPL-3.0"),
+        ("GPL-2.0+", "GPL-2.0-or-later"),
+        ("gpl-3.0-only", "GPL-3.0"),
+        ("GPL-2.0 WITH Classpath-exception-2.0", "GPL-2.0-only WITH Classpath-exception-2.0"),
+    ],
+)
+def test_license_lists_are_normalized_like_package_licenses(listed: str, license_expr: str) -> None:
+    denied = policy(licenses={"deny": [listed]})
+    [finding] = denied.evaluate([assessment(pkg(), license=license_expr)], today=TODAY)
+    assert finding.kind is FindingKind.LICENSE_DENIED
+    allowed = policy(licenses={"allow": [listed], "deny": []})
+    assert allowed.evaluate([assessment(pkg(), license=license_expr)], today=TODAY) == ()
+    assert Policy.from_mapping(denied.to_mapping()) == denied
+
+
+def test_license_overlap_is_detected_after_normalizing() -> None:
+    with pytest.raises(InvalidPolicy, match=r"GPL-3\.0-ONLY"):
+        policy(licenses={"allow": ["GPL-3.0"], "deny": ["GPL-3.0-only"]})
+
+
 def test_license_rules_can_ignore_and_be_skipped() -> None:
     p = policy(licenses={"on_unknown": "ignore"})
     assert p.evaluate([assessment(pkg(), license=None)], today=TODAY) == ()

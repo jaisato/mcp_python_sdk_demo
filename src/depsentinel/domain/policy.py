@@ -262,8 +262,8 @@ class Policy:
 
         lic_map = _mapping(root.get("licenses", {}), "licenses")
         _no_unknown(lic_map, "licenses", {"allow", "deny", "on_denied", "on_not_allowed", "on_unknown"})
-        allow = frozenset(spdx.canonical_id(x) for x in _strings(lic_map.get("allow", []), "licenses.allow"))
-        deny = frozenset(spdx.canonical_id(x) for x in _strings(lic_map.get("deny", []), "licenses.deny"))
+        allow = frozenset(spdx.normalize_listed(x) for x in _strings(lic_map.get("allow", []), "licenses.allow"))
+        deny = frozenset(spdx.normalize_listed(x) for x in _strings(lic_map.get("deny", []), "licenses.deny"))
         overlap = {a.upper() for a in allow} & {d.upper() for d in deny}
         if overlap:
             raise InvalidPolicy("licenses", f"licencias a la vez permitidas y denegadas: {', '.join(sorted(overlap))}")

@@ -260,6 +260,15 @@ def canonical_id(identifier: str) -> str:
     return _CANONICAL.get(key, identifier.strip())
 
 
+def normalize_listed(identifier: str) -> str:
+    """Forma de una entrada de ``allow``/``deny`` de una política: la misma normalización que recibe la licencia de
+    cada paquete antes de evaluarla (``GPL-3.0`` -> ``GPL-3.0-only``, ``Apache 2.0`` -> ``Apache-2.0``).
+
+    Si solo se canonizaran las mayúsculas, ``deny: [GPL-3.0]`` no encajaría nunca: el paquete ``GPL-3.0`` se evalúa
+    como ``GPL-3.0-only``. Lo que no es una expresión SPDX válida se conserva tal cual."""
+    return normalize(identifier) or canonical_id(identifier)
+
+
 def normalize(raw: str | None) -> str | None:
     """Convierte lo que publica un registro en una expresión SPDX canónica, o ``None`` si es desconocida."""
     if raw is None:
