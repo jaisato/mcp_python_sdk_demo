@@ -295,6 +295,19 @@ async def test_api_keys_api(api: Api) -> None:
     assert revoked.json()["revoked_at"]
     is_problem(await api.http.get("/api/v1/audits", headers={"Authorization": f"Bearer {token}"}), 401)
     is_problem(await api.http.post("/api/v1/api-keys", headers=api.admin, json={"name": "x", "scopes": ["root"]}), 422)
+    # Una caducidad sin zona horaria era un 500 (TypeError al compararla con el reloj).
+    naive = {"name": "x", "scopes": ["audits:read"], "expires_at": "2030-01-01T00:00:00"}
+    is_problem(await api.http.post("/api/v1/api-keys", headers=api.admin, json=naive), 422)
+    aware = await api.http.post(
+        "/api/v1/api-keys", headers=api.admin, json={**naive, "expires_at": "2030-01-01T00:00:00Z"}
+    )
+    assert aware.status_code == 201 and aware.json()["expires_at"].startswith("2030-01-01T00:00:00")
+
+
+async def test_listing_audits_requires_an_aware_before(api: Api) -> None:
+    listing = await api.http.get("/api/v1/audits", params={"before": "2030-01-01T00:00:00+02:00"}, headers=api.reader)
+    assert listing.status_code == 200
+    is_problem(await api.http.get("/api/v1/audits", params={"before": "2030-01-01T00:00:00"}, headers=api.reader), 422)
 
 
 async def test_openapi_documents_the_api(api: Api) -> None:

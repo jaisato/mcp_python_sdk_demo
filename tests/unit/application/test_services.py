@@ -133,6 +133,8 @@ async def test_api_key_validation(harness: Harness) -> None:
         await keys.create(ADMIN, "x", ["root"])
     with pytest.raises(InvalidInput, match="futuro"):
         await keys.create(ADMIN, "x", ["admin"], harness.clock.now())
+    with pytest.raises(InvalidInput, match="zona horaria"):
+        await keys.create(ADMIN, "x", ["admin"], (harness.clock.now() + timedelta(days=1)).replace(tzinfo=None))
     key, token = await keys.create(ADMIN, "temporal", ["admin"], harness.clock.now() + timedelta(hours=1))
     harness.clock.advance(hours=2)
     assert await keys.authenticate(token) is None

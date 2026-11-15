@@ -70,6 +70,11 @@ async def test_audit_tools_return_structured_content_and_progress(client: Client
     listed = await client.call_tool("list_audits", {"limit": 1})
     assert listed.structured_content and len(listed.structured_content["items"]) == 1
     assert listed.structured_content["next_before"] is not None
+    page = await client.call_tool("list_audits", {"before": listed.structured_content["next_before"]})
+    assert not page.is_error
+    # Sin zona horaria no se puede comparar con created_at (en memoria era un TypeError).
+    naive = await client.call_tool("list_audits", {"before": "2030-01-01T00:00:00"})
+    assert naive.is_error and "Argumentos no válidos" in naive.content[0].text  # type: ignore[union-attr]
     filtered = await client.call_tool("list_audits", {"verdict": "fail"})
     assert filtered.structured_content and len(filtered.structured_content["items"]) == 1
     diff = await client.call_tool(

@@ -55,6 +55,9 @@ class ApiKeyService:
         if not parsed:
             raise InvalidInput("indica al menos un scope")
         now = self._clock.now()
+        if expires_at is not None and expires_at.utcoffset() is None:
+            # Sin zona no se puede comparar con el reloj (TypeError) ni saber cuándo caduca de verdad.
+            raise InvalidInput("la caducidad debe llevar zona horaria (p. ej. 2027-01-01T00:00:00Z)")
         if expires_at is not None and expires_at <= now:
             raise InvalidInput("la caducidad debe estar en el futuro")
         token = TOKEN_PREFIX + self._token_factory()

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Response, status
+from pydantic import AwareDatetime
 
 from depsentinel.application.ports import AuditQuery, ReportFormat
 from depsentinel.domain.model import AuditSummary, Verdict
@@ -72,7 +72,7 @@ async def list_audits(
     repository: Annotated[str | None, Query(max_length=300)] = None,
     verdict: VerdictName | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    before: datetime | None = None,
+    before: AwareDatetime | None = None,
 ) -> AuditListOut:
     query = AuditQuery(target=repository, verdict=Verdict(verdict) if verdict else None, limit=limit, before=before)
     items: list[AuditSummary] = await container.audits.search(principal, query)
