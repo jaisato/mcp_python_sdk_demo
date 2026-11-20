@@ -91,6 +91,23 @@ def test_normalize(raw: str | None, normalized: str | None) -> None:
     assert spdx.normalize(raw) == normalized
 
 
+@pytest.mark.parametrize(
+    ("listed", "normalized"),
+    [
+        ("GPL-3.0", "GPL-3.0-only"),
+        ("mit", "MIT"),
+        ("Apache 2.0", "Apache-2.0"),
+        ("GPL-2.0 WITH Classpath-exception-2.0", "GPL-2.0-only WITH Classpath-exception-2.0"),
+        ("LicenseRef-Acme", "LicenseRef-Acme"),
+        # Lo que no es SPDX se conserva (solo sin espacios alrededor).
+        (" BSD License ", "BSD License"),
+        ("NOASSERTION", "NOASSERTION"),
+    ],
+)
+def test_normalize_listed(listed: str, normalized: str) -> None:
+    assert spdx.normalize_listed(listed) == normalized
+
+
 DENY = frozenset({"GPL-3.0-only", "AGPL-3.0-only"})
 
 

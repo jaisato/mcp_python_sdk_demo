@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -41,6 +42,8 @@ async def test_create_and_manage_watch(watched: Harness) -> None:
         await watches.get(READER, watch.id)
     with pytest.raises(NotFound):
         await watches.delete(ADMIN, watch.id)
+    with pytest.raises(NotFound):
+        await watches.set_enabled(ADMIN, watch.id, True)
 
 
 @pytest.mark.parametrize(
@@ -139,3 +142,45 @@ async def test_scheduler_survives_unexpected_errors(watched: Harness, caplog: py
     with caplog.at_level(logging.ERROR):
         assert await watched.container.scheduler.tick() == []
     assert "error inesperado" in caplog.text
+
+
+async def test_pausing_or_deleting_during_a_run_is_respected(watched: Harness) -> None:
+    """La ejecución guarda su resultado sobre la vigilancia actual, no sobre la copia reservada al empezar."""
+    container = watched.container
+    watch = await container.watches.create(ADMIN, "acme/webapp", channels=[HOOK])
+    resolve_ref = watched.repos.resolve_ref
+
+    async def pause_while_auditing(*args: Any) -> Any:
+        await container.watches.set_enabled(ADMIN, watch.id, False)
+        return await resolve_ref(*args)
+
+    object.__setattr__(watched.repos, "resolve_ref", pause_while_auditing)
+    [run] = await container.scheduler.tick()
+    current = await container.watches.get(READER, watch.id)
+    assert not current.enabled and not run.watch.enabled
+    assert run.audit is not None and current.last_audit_id == run.audit.id
+    assert [d.status for d in await container.watches.deliveries(READER, watch.id)] == ["sent"]
+
+    async def delete_while_auditing(*args: Any) -> Any:
+        await container.watches.delete(ADMIN, watch.id)
+        return await resolve_ref(*args)
+
+    object.__setattr__(watched.repos, "resolve_ref", delete_while_auditing)
+    watched.vulns.add("pypi:jinja2@2.10", vuln("GHSA-new0-new0-new0", Severity.CRITICAL))
+    deleted = await container.watches.run_now(ADMIN, watch.id)
+    assert deleted.audit is not None and deleted.alerted
+    # Ni se resucita la vigilancia ni quedan entregas huérfanas (en Postgres, violación de clave ajena).
+    assert watched.store.watches == {}
+    assert [d.audit_id for d in watched.store.deliveries] == [current.last_audit_id]
+
+    object.__setattr__(watched.repos, "resolve_ref", resolve_ref)
+    again = await container.watches.create(ADMIN, "acme/webapp")
+    watched.repos.fail_with = NotFound("repositorio borrado")
+
+    async def delete_then_fail(*args: Any) -> Any:
+        await container.watches.delete(ADMIN, again.id)
+        return await resolve_ref(*args)
+
+    object.__setattr__(watched.repos, "resolve_ref", delete_then_fail)
+    failed = await container.watches.run_now(ADMIN, again.id)
+    assert failed.error == "repositorio borrado" and watched.store.watches == {}

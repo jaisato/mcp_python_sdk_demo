@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import pytest
@@ -114,6 +114,50 @@ def test_active_exception_waives_and_expired_does_not() -> None:
     assert "caducó el 2026-01-01" in finding.detail
 
 
+@pytest.mark.parametrize(
+    "exceptions",
+    [
+        # Renovada añadiendo otra entrada con la nueva fecha.
+        [
+            {"id": "GHSA-aaaa-bbbb-cccc", "reason": "vieja", "expires": "2026-01-01"},
+            {"id": "GHSA-aaaa-bbbb-cccc", "reason": "renovada", "expires": "2026-12-31"},
+        ],
+        # Una excepción por paquete caducada delante de la de un CVE concreto que sigue vigente.
+        [
+            {"package": "pypi:requests", "reason": "vieja", "expires": "2026-01-01"},
+            {"id": "GHSA-aaaa-bbbb-cccc", "reason": "renovada"},
+        ],
+    ],
+)
+def test_expired_exception_does_not_shadow_an_active_one(exceptions: list[dict[str, str]]) -> None:
+    p = policy(exceptions=exceptions)
+    [finding] = [f for f in p.evaluate([assessment(pkg(), vuln())], today=TODAY) if f.kind is FindingKind.VULNERABILITY]
+    assert finding.action is Action.INFO
+    assert finding.waived_reason == "renovada"
+    assert "caducó" not in finding.detail
+
+
+def test_yaml_timestamp_expiry_counts_as_its_day() -> None:
+    # yaml.safe_load convierte ``expires: 2026-10-01 18:30:00`` en un datetime.
+    p = policy(
+        exceptions=[{"id": "GHSA-aaaa-bbbb-cccc", "reason": "mitigado", "expires": datetime(2026, 10, 1, 18, 30)}]
+    )
+    assert p.exceptions[0].expires == date(2026, 10, 1)
+    [finding] = [f for f in p.evaluate([assessment(pkg(), vuln())], today=TODAY) if f.kind is FindingKind.VULNERABILITY]
+    assert finding.waived
+    [finding] = [
+        f
+        for f in p.evaluate([assessment(pkg(), vuln())], today=date(2026, 10, 2))
+        if f.kind is FindingKind.VULNERABILITY
+    ]
+    assert not finding.waived
+    assert "caducó el 2026-10-01" in finding.detail
+    assert Policy.from_mapping(p.to_mapping()) == p
+    # Sin hora, yaml.safe_load da un date y se usa tal cual.
+    as_date = policy(exceptions=[{"id": "GHSA-aaaa-bbbb-cccc", "reason": "mitigado", "expires": date(2026, 10, 1)}])
+    assert as_date.exceptions == p.exceptions
+
+
 def test_exception_matches_aliases_and_package_scope() -> None:
     by_alias = policy(exceptions=[{"id": "CVE-2019-1", "package": "pypi:requests", "reason": "ok"}])
     findings = by_alias.evaluate([assessment(pkg(), vuln(aliases=("CVE-2019-1",)))], today=TODAY)
@@ -149,6 +193,30 @@ def test_license_findings(license_expr: str | None, kind: FindingKind, action: A
     p = policy(licenses={"allow": ["MIT"], "deny": ["GPL-3.0-only"], "on_unknown": "warn"})
     [finding] = p.evaluate([assessment(pkg(), license=license_expr)], today=TODAY)
     assert (finding.kind, finding.action) == (kind, action)
+
+
+@pytest.mark.parametrize(
+    ("listed", "license_expr"),
+    [
+        ("GPL-3.0", "GPL-3.0-only"),  # identificador obsoleto en la política
+        ("GPL-3.0", "GPL-3.0"),
+        ("GPL-2.0+", "GPL-2.0-or-later"),
+        ("gpl-3.0-only", "GPL-3.0"),
+        ("GPL-2.0 WITH Classpath-exception-2.0", "GPL-2.0-only WITH Classpath-exception-2.0"),
+    ],
+)
+def test_license_lists_are_normalized_like_package_licenses(listed: str, license_expr: str) -> None:
+    denied = policy(licenses={"deny": [listed]})
+    [finding] = denied.evaluate([assessment(pkg(), license=license_expr)], today=TODAY)
+    assert finding.kind is FindingKind.LICENSE_DENIED
+    allowed = policy(licenses={"allow": [listed], "deny": []})
+    assert allowed.evaluate([assessment(pkg(), license=license_expr)], today=TODAY) == ()
+    assert Policy.from_mapping(denied.to_mapping()) == denied
+
+
+def test_license_overlap_is_detected_after_normalizing() -> None:
+    with pytest.raises(InvalidPolicy, match=r"GPL-3\.0-ONLY"):
+        policy(licenses={"allow": ["GPL-3.0"], "deny": ["GPL-3.0-only"]})
 
 
 def test_license_rules_can_ignore_and_be_skipped() -> None:

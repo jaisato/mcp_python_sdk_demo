@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 
 from depsentinel.domain import spdx
 from depsentinel.domain.errors import DomainError, InvalidPolicy
@@ -102,17 +102,27 @@ class Policy:
     def is_ignored(self, coordinate: str) -> bool:
         return coordinate in self.ignore_packages
 
-    def _exception_for(self, coordinate: str | None, vulnerability: Vulnerability | None) -> PolicyException | None:
+    def _exception_for(
+        self, coordinate: str | None, vulnerability: Vulnerability | None, today: date
+    ) -> PolicyException | None:
+        """La primera excepción vigente que encaje; si solo encajan caducadas, la primera de ellas (para avisar).
+
+        Una caducada no tapa a una vigente: renovar una excepción añadiendo otra con la nueva fecha es habitual, y
+        una excepción por paquete caducada no debe anular la de un CVE concreto que sigue en vigor."""
+        expired: PolicyException | None = None
         for exception in self.exceptions:
-            if exception.covers(coordinate, vulnerability):
+            if not exception.covers(coordinate, vulnerability):
+                continue
+            if exception.is_active(today):
                 return exception
-        return None
+            expired = expired or exception
+        return expired
 
     def _apply_exception(
         self, action: Action, coordinate: str | None, vulnerability: Vulnerability | None, today: date
     ) -> tuple[Action, str | None, str]:
-        """Devuelve (acción, motivo de exoneración, nota) aplicando la primera excepción que encaje."""
-        exception = self._exception_for(coordinate, vulnerability)
+        """Devuelve (acción, motivo de exoneración, nota) aplicando la excepción que encaje (ver ``_exception_for``)."""
+        exception = self._exception_for(coordinate, vulnerability, today)
         if exception is None:
             return action, None, ""
         if exception.is_active(today):
@@ -252,8 +262,8 @@ class Policy:
 
         lic_map = _mapping(root.get("licenses", {}), "licenses")
         _no_unknown(lic_map, "licenses", {"allow", "deny", "on_denied", "on_not_allowed", "on_unknown"})
-        allow = frozenset(spdx.canonical_id(x) for x in _strings(lic_map.get("allow", []), "licenses.allow"))
-        deny = frozenset(spdx.canonical_id(x) for x in _strings(lic_map.get("deny", []), "licenses.deny"))
+        allow = frozenset(spdx.normalize_listed(x) for x in _strings(lic_map.get("allow", []), "licenses.allow"))
+        deny = frozenset(spdx.normalize_listed(x) for x in _strings(lic_map.get("deny", []), "licenses.deny"))
         overlap = {a.upper() for a in allow} & {d.upper() for d in deny}
         if overlap:
             raise InvalidPolicy("licenses", f"licencias a la vez permitidas y denegadas: {', '.join(sorted(overlap))}")
@@ -398,6 +408,10 @@ def _coordinate(value: str, path: str) -> str:
 def _date(value: object, path: str) -> date | None:
     if value is None:
         return None
+    # YAML convierte ``2026-12-31 10:00`` en datetime, que también es un date: compararlo con la fecha de hoy
+    # lanzaba TypeError en cada auditoría. Cuenta el día.
+    if isinstance(value, datetime):
+        return value.date()
     if isinstance(value, date):
         return value
     if isinstance(value, str):

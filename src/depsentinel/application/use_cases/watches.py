@@ -123,11 +123,16 @@ class WatchService:
 
     async def set_enabled(self, principal: Principal, watch_id: str, enabled: bool) -> Watch:
         principal.require(Scope.WATCHES_WRITE)
-        watch = await self.get(principal, watch_id)
+        principal.require(Scope.AUDITS_READ)  # devuelve la vigilancia, como get()
         now = self._clock.now()
-        next_run = self._schedule.next_after(watch.cron, watch.timezone, now) if enabled else watch.next_run_at
-        updated = replace(watch, enabled=enabled, next_run_at=next_run)
+        # Lectura y escritura en la misma unidad de trabajo: con una copia leída antes, una ejecución que terminara
+        # entre medias perdía su resultado (last_audit_id) y la siguiente volvía a alertar de lo mismo.
         async with self._uow() as uow:
+            watch = await uow.watches.get(watch_id.strip())
+            if watch is None:
+                raise NotFound(f"no existe la vigilancia {watch_id!r}")
+            next_run = self._schedule.next_after(watch.cron, watch.timezone, now) if enabled else watch.next_run_at
+            updated = replace(watch, enabled=enabled, next_run_at=next_run)
             await uow.watches.update(updated)
             await uow.commit()
         return updated

@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 REPOSITORY_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$"
 UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -82,7 +82,10 @@ class ListAuditsInput(Input):
     repository: str | None = Field(default=None, max_length=300, description="Filtra por objetivo (owner/repo).")
     verdict: VerdictName | None = None
     limit: int = Field(default=20, ge=1, le=100)
-    before: datetime | None = Field(default=None, description="Paginación: auditorías anteriores a esta fecha.")
+    # Con zona horaria: una fecha "naive" no se puede comparar con created_at y no se sabe de qué zona es.
+    before: AwareDatetime | None = Field(
+        default=None, description="Paginación: auditorías anteriores a esta fecha (con zona horaria)."
+    )
 
 
 class CompareAuditsInput(Input):
@@ -132,7 +135,11 @@ class WatchPatchInput(Input):
 class ApiKeyCreateInput(Input):
     name: str = Field(min_length=1, max_length=100)
     scopes: list[str] = Field(min_length=1, max_length=5, examples=[["audits:read", "audits:write"]])
-    expires_at: datetime | None = None
+    expires_at: AwareDatetime | None = Field(
+        default=None,
+        description="Caducidad con zona horaria (p. ej. 2027-01-01T00:00:00Z).",
+        examples=["2027-01-01T00:00:00Z"],
+    )
 
 
 # --------------------------------------------------------------------------- salidas

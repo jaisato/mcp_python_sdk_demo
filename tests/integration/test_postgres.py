@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
@@ -30,11 +31,11 @@ from depsentinel.adapters.persistence.sql import (
 )
 from depsentinel.application.ports import AuditQuery, Delivery
 from depsentinel.application.security import ApiKey, Scope
-from depsentinel.bootstrap import Infrastructure, assemble
+from depsentinel.bootstrap import Container, Infrastructure, assemble
 from depsentinel.domain.model import RepositorySlug, Verdict
 from depsentinel.domain.policy import Policy
 from depsentinel.domain.watch import Channel, ChannelKind, Watch
-from tests.factories import ADMIN, WEBAPP_MAIN, assessment, audit, build_harness, finding, pkg, vuln
+from tests.factories import ADMIN, WEBAPP_MAIN, Harness, assessment, audit, build_harness, finding, pkg, vuln
 from tests.stubs.fakes import T0
 
 pytestmark = pytest.mark.integration
@@ -223,8 +224,8 @@ async def test_postgres_cache(engine: AsyncEngine) -> None:
     assert await cache.purge_expired() == 1
 
 
-async def test_full_flow_on_postgres(engine: AsyncEngine) -> None:
-    """Los casos de uso reales sobre Postgres: auditoría, vigilancia, alerta y API keys."""
+def _postgres_container(engine: AsyncEngine) -> tuple[Harness, Container]:
+    """Casos de uso reales sobre Postgres, con los dobles del harness en las fuentes externas."""
     harness = build_harness()
     sessions = session_factory(engine)
     container = harness.container
@@ -242,7 +243,12 @@ async def test_full_flow_on_postgres(engine: AsyncEngine) -> None:
         clock=harness.clock,
         ids=lambda: str(uuid.uuid4()),
     )
-    real = assemble(container.settings, infra)
+    return harness, assemble(container.settings, infra)
+
+
+async def test_full_flow_on_postgres(engine: AsyncEngine) -> None:
+    """Los casos de uso reales sobre Postgres: auditoría, vigilancia, alerta y API keys."""
+    harness, real = _postgres_container(engine)
     harness.repos.add("acme/webapp", "main", WEBAPP_MAIN)
     harness.vulns.add("pypi:jinja2@2.10", vuln())
 
@@ -254,3 +260,33 @@ async def test_full_flow_on_postgres(engine: AsyncEngine) -> None:
     _, token = await real.api_keys.create(ADMIN, "ci", ["audits:read"])
     principal = await real.api_keys.authenticate(token)
     assert principal is not None and principal.scopes == frozenset({Scope.AUDITS_READ})
+
+
+async def test_watch_run_keeps_concurrent_pause_and_survives_delete(engine: AsyncEngine) -> None:
+    """Pausar o borrar una vigilancia mientras se audita: ni se reactiva ni falla la clave ajena de deliveries."""
+    harness, real = _postgres_container(engine)
+    harness.repos.add("acme/race", "main", WEBAPP_MAIN)
+    harness.vulns.add("pypi:jinja2@2.10", vuln())
+    watch = await real.watches.create(ADMIN, "acme/race", channels=[("webhook", "https://h.example/x")])
+    resolve_ref = harness.repos.resolve_ref
+
+    async def pause_while_auditing(*args: Any) -> Any:
+        await real.watches.set_enabled(ADMIN, watch.id, False)
+        return await resolve_ref(*args)
+
+    object.__setattr__(harness.repos, "resolve_ref", pause_while_auditing)
+    run = await real.watches.run_now(ADMIN, watch.id)
+    stored = await real.watches.get(ADMIN, watch.id)
+    assert run.alerted and run.audit is not None
+    assert not stored.enabled and stored.last_audit_id == run.audit.id
+    assert len(await real.watches.deliveries(ADMIN, watch.id)) == 1
+
+    async def delete_while_auditing(*args: Any) -> Any:
+        await real.watches.delete(ADMIN, watch.id)
+        return await resolve_ref(*args)
+
+    object.__setattr__(harness.repos, "resolve_ref", delete_while_auditing)
+    harness.vulns.add("pypi:jinja2@2.10", vuln("GHSA-new0-new0-new0"))
+    deleted = await real.watches.run_now(ADMIN, watch.id)
+    assert deleted.audit is not None and deleted.alerted
+    assert all(w.id != watch.id for w in await real.watches.list_watches(ADMIN))
