@@ -252,6 +252,64 @@ async def test_github_rejects_bad_default_branch(payload: object) -> None:
             await GitHubRepositorySource(client, RETRIER).resolve_ref(WEBAPP, None)
 
 
+SHA = "a" * 40
+MOVED = {"message": "Moved Permanently", "url": "http://mock/repositories/42"}
+
+
+def renamed_repo(request: httpx2.Request) -> httpx2.Response:
+    """GitHub con acme/webapp renombrado: las rutas viejas redirigen a /repositories/42/..."""
+    path = request.url.path
+    if path.startswith("/repos/acme/webapp"):
+        rest = path.removeprefix("/repos/acme/webapp")
+        query = f"?{request.url.query.decode()}" if request.url.query else ""
+        return httpx2.Response(301, json=MOVED, headers={"location": f"http://mock/repositories/42{rest}{query}"})
+    if path == "/repositories/42":
+        return httpx2.Response(200, json={"default_branch": "main"})
+    if path == "/repositories/42/commits/main":
+        return httpx2.Response(200, text=SHA)
+    if path == f"/repositories/42/git/trees/{SHA}" and request.url.params.get("recursive") == "1":
+        return httpx2.Response(200, json={"tree": [{"type": "blob", "path": "requirements.txt", "sha": SHA}]})
+    if path == f"/repositories/42/git/blobs/{SHA}" and request.headers["accept"] == "application/vnd.github.raw+json":
+        return httpx2.Response(200, content=b"jinja2==2.10\n")
+    return httpx2.Response(404)
+
+
+async def test_github_follows_redirects_of_a_renamed_repository() -> None:
+    # Antes la 301 se daba por buena: "respuesta sin default_branch" / "SHA de commit inesperado".
+    async with mock_client(renamed_repo) as client:
+        source = GitHubRepositorySource(client, RETRIER)
+        resolved = await source.resolve_ref(WEBAPP, None)
+        listing = await source.list_files(WEBAPP, resolved.commit_sha)
+        content = await source.read_file(WEBAPP, listing.files[0])
+    assert resolved.ref == "main" and resolved.commit_sha == SHA
+    assert [f.path for f in listing.files] == ["requirements.txt"]
+    assert content == b"jinja2==2.10\n"
+
+
+@pytest.mark.parametrize("location", ["https://evil.example/steal", "https://mock/repositories/42"])
+async def test_github_rejects_redirects_to_another_origin(location: str) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(str(request.url))
+        return httpx2.Response(301, json=MOVED, headers={"location": location})
+
+    async with mock_client(handler) as client:
+        with pytest.raises(UpstreamError, match="fuera de la API"):
+            await GitHubRepositorySource(client, RETRIER).resolve_ref(WEBAPP, "main")
+    assert calls == ["http://mock/repos/acme/webapp/commits/main"]  # el otro origen no se llega a pedir
+
+
+async def test_github_redirect_loop_and_unexpected_3xx() -> None:
+    loop = httpx2.Response(302, headers={"location": "/repos/acme/webapp/commits/main"})
+    async with mock_client(lambda r: loop) as client:
+        with pytest.raises(UpstreamError, match="demasiadas redirecciones"):
+            await GitHubRepositorySource(client, RETRIER).resolve_ref(WEBAPP, "main")
+    async with mock_client(lambda r: httpx2.Response(304)) as client:
+        with pytest.raises(UpstreamError, match="HTTP 304 inesperada"):
+            await GitHubRepositorySource(client, RETRIER).resolve_ref(WEBAPP, "main")
+
+
 async def test_github_validates_shas_and_tree_shape() -> None:
     async with mock_client(lambda r: httpx2.Response(200, json={"tree": "x"})) as client:
         source = GitHubRepositorySource(client, RETRIER)
