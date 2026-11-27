@@ -19,6 +19,10 @@ API_VERSION = "2022-11-28"
 # handler HTTP hace ``int()`` al emitir ``Retry-After`` (OverflowError: el 429 se convertía en un 500).
 MAX_RETRY_AFTER_SECONDS = 86_400.0
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# GitHub responde 301/302/307 (y puede responder 308) a toda ruta de un repositorio renombrado o transferido, con la
+# nueva URL (``/repositories/{id}/...``) en Location, y pide repetir la petición allí.
+_REDIRECT_STATUSES = frozenset({301, 302, 307, 308})
+_MAX_REDIRECTS = 5
 
 
 def github_headers(token: str | None) -> dict[str, str]:
@@ -37,16 +41,35 @@ class GitHubRepositorySource:
         self._retrier = retrier
 
     async def _get(self, path: str, what: str, *, accept: str | None = None) -> httpx2.Response:
+        """``build_client`` no sigue redirecciones y antes una 301 se daba por buena: auditar o vigilar un repo
+        renombrado fallaba con "respuesta sin default_branch" o "SHA de commit inesperado" (el cuerpo de la
+        redirección pasaba por el del repo). Se siguen aquí, solo dentro del mismo origen (el token va en cada
+        petición)."""
         headers = {"Accept": accept} if accept else None
-        response = await self._retrier.send(self._client, "GET", path, source=SOURCE, headers=headers)
-        self._check(response, what)
-        return response
+        url = path
+        for _ in range(_MAX_REDIRECTS + 1):
+            response = await self._retrier.send(self._client, "GET", url, source=SOURCE, headers=headers)
+            if response.status_code not in _REDIRECT_STATUSES or not response.headers.get("location"):
+                self._check(response, what)
+                return response
+            url = self._redirect_target(response)
+        raise UpstreamError(SOURCE, f"demasiadas redirecciones consultando {what}")
+
+    @staticmethod
+    def _redirect_target(response: httpx2.Response) -> str:
+        origin = response.request.url
+        target = origin.join(response.headers["location"])
+        if (target.scheme, target.host, target.port) != (origin.scheme, origin.host, origin.port):
+            raise UpstreamError(SOURCE, f"redirección fuera de la API de GitHub ({target.scheme}://{target.host})")
+        return str(target)
 
     @staticmethod
     def _check(response: httpx2.Response, what: str) -> None:
         status = response.status_code
-        if status < 400:
+        if status < 300:
             return
+        if status < 400:
+            raise UpstreamError(SOURCE, f"respuesta HTTP {status} inesperada consultando {what}")
         if status in (404, 422):
             raise NotFound(f"GitHub: {what} no existe o no es accesible con el token configurado")
         if status == 401:
