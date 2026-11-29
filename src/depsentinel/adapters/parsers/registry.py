@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from depsentinel.application.errors import ManifestParseError
+from depsentinel.domain.errors import DomainError
 from depsentinel.domain.model import Ecosystem, Manifest
 
 # Directorios que nunca contienen manifiestos del proyecto (dependencias instaladas, vendorizadas o fixtures de
@@ -58,7 +59,18 @@ class ParserRegistry:
             text = content.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise ManifestParseError(path, "no es texto UTF-8") from None
-        return parser.parse(path, text)
+        try:
+            return parser.parse(path, text)
+        except ManifestParseError:
+            raise
+        except DomainError as exc:
+            raise ManifestParseError(path, str(exc)) from None
+        except (AttributeError, TypeError, KeyError, ValueError, RecursionError) as exc:
+            # JSON o TOML válidos pero con otra forma (`project = "x"`, `"dependencies": ["a"]`, una lista donde
+            # va una tabla) o anidados más allá de la pila: los parsers dan por hecha la estructura y fallaban con
+            # AttributeError/TypeError/RecursionError. Como la auditoría solo convierte ManifestParseError en un
+            # aviso, un único manifiesto así en el repositorio auditado hacía fallar la auditoría entera.
+            raise ManifestParseError(path, f"estructura no esperada ({type(exc).__name__})") from None
 
 
 def basename(path: str) -> str:

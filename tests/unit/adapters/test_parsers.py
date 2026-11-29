@@ -56,6 +56,37 @@ def test_registry_errors() -> None:
         parse("requirements.txt", b"\xff\xfe\x00")
 
 
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        # Sintaxis válida pero otra forma: los parsers daban por hecha la estructura y lanzaban AttributeError o
+        # TypeError, que no son ManifestParseError, así que la auditoría entera fallaba en vez de avisar.
+        ("pyproject.toml", 'project = "x"'),
+        ("pyproject.toml", '[project]\noptional-dependencies = ["a"]'),
+        ("pyproject.toml", 'dependency-groups = ["dev"]'),
+        ("pyproject.toml", '[tool]\nuv = ["x"]'),
+        ("pyproject.toml", '[tool.poetry]\ngroup = ["dev"]'),
+        ("uv.lock", '[[package]]\nname = "app"\nsource = { editable = "." }\ndependencies = 5'),
+        ("uv.lock", '[[package]]\nname = "app"\nsource = { editable = "." }\ndev-dependencies = ["x"]'),
+        ("poetry.lock", '[[package]]\nname = "a"\nversion = "1.0"\nsource = "git"'),
+        ("package-lock.json", '{"packages": {"": "x", "node_modules/a": {"version": "1.0.0"}}}'),
+        ("package-lock.json", '{"dependencies": ["a"]}'),
+        ("package-lock.json", '{"dependencies": {"a": {"version": "1.0.0", "dependencies": ["x"]}}}'),
+        # Anidado más allá de la pila: json.loads y tomllib lanzan RecursionError, no su error de sintaxis.
+        ("package-lock.json", '{"dependencies": ' + '{"a": {"dependencies": ' * 3000 + "{}" + "}}" * 3000 + "}"),
+        ("pyproject.toml", "[project]\ndependencies = " + "[" * 3000 + "]" * 3000),
+    ],
+)
+def test_unexpected_structure_is_a_parse_error(path: str, text: str) -> None:
+    with pytest.raises(ManifestParseError, match="estructura no esperada"):
+        parse(path, text)
+
+
+def test_invalid_package_name_in_a_poetry_table_is_a_parse_error() -> None:
+    with pytest.raises(ManifestParseError, match="nombre de paquete no válido"):
+        parse("pyproject.toml", '[tool.poetry.dependencies]\nrequests = "^2"\n"" = "1.0"')
+
+
 # --------------------------------------------------------------------------- PyPI
 
 
