@@ -195,6 +195,10 @@ class Dependency:
 
     def __post_init__(self) -> None:
         _check_text("nombre", self.name, _MAX_NAME)
+        if self.version is not None:
+            # Aquí, y no solo en PackageRef: una versión vacía o con espacios en un lockfile pasaba el parser y
+            # la auditoría entera fallaba después, al agregar los paquetes.
+            _check_text("versión", self.version, _MAX_VERSION)
         object.__setattr__(self, "name", normalize_package_name(self.ecosystem, self.name))
 
     @property

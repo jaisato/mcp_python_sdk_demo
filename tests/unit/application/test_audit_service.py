@@ -124,6 +124,18 @@ async def test_one_malformed_manifest_does_not_abort_the_audit(harness: Harness)
     assert [m.path for m in audit.manifests] == ["requirements.txt"]
 
 
+async def test_invalid_version_in_a_lockfile_does_not_abort_the_audit(harness: Harness) -> None:
+    # La versión vacía pasaba el parser y la auditoría fallaba después, al agregar los paquetes (InvalidPackage).
+    harness.repos.add(
+        "acme/badversion",
+        "main",
+        {"poetry.lock": '[[package]]\nname = "a"\nversion = ""\n', "requirements.txt": "requests==2.31.0\n"},
+    )
+    audit = await harness.container.audits.audit_repository(ADMIN, "acme/badversion")
+    assert any("poetry.lock" in w and "versión de paquete no válido" in w for w in audit.warnings)
+    assert [m.path for m in audit.manifests] == ["requirements.txt"]
+
+
 async def test_degraded_when_sources_fail(webapp: Harness) -> None:
     webapp.vulns.fail = True
     webapp.licenses.fail = True

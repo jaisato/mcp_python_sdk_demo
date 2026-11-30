@@ -87,6 +87,27 @@ def test_invalid_package_name_in_a_poetry_table_is_a_parse_error() -> None:
         parse("pyproject.toml", '[tool.poetry.dependencies]\nrequests = "^2"\n"" = "1.0"')
 
 
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        # La versión fijada solo se validaba al agregar los paquetes, ya fuera del parser: un lockfile con una
+        # versión vacía o con espacios pasaba el parser y hacía fallar la auditoría entera.
+        ("uv.lock", '[[package]]\nname = "a"\nversion = ""\nsource = { registry = "https://pypi.org/simple" }'),
+        ("poetry.lock", '[[package]]\nname = "a"\nversion = " 1.0 "'),
+        ("pyproject.toml", '[tool.poetry.dependencies]\na = "1.0' + "9" * 200 + '"'),
+    ],
+)
+def test_invalid_pinned_version_is_a_parse_error(path: str, text: str) -> None:
+    with pytest.raises(ManifestParseError, match="versión de paquete no válido"):
+        parse(path, text)
+
+
+def test_invalid_pinned_version_is_a_warning_where_entries_are_checked_one_by_one() -> None:
+    manifest = parse("go.mod", "module x\nrequire a.com/b v1.0.0" + "9" * 200 + "\nrequire c.com/d v1.2.3\n")
+    assert [d.name for d in manifest.dependencies] == ["c.com/d"]
+    assert any("versión de paquete no válido" in w for w in manifest.warnings)
+
+
 # --------------------------------------------------------------------------- PyPI
 
 
