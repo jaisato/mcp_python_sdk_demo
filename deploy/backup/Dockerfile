@@ -1,4 +1,4 @@
-FROM postgres:18-alpine
+FROM postgres:19-alpine
 
 # hadolint ignore=DL3018
 RUN apk add --no-cache aws-cli curl bash
