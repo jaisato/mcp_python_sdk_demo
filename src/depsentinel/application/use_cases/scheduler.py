@@ -64,8 +64,22 @@ class WatchRunner:
         self._telemetry = telemetry
         self._public_base_url = public_base_url.rstrip("/") if public_base_url else None
 
-    def _next_run(self, watch: Watch, now: datetime) -> datetime:
-        return self._schedule.next_after(watch.cron, watch.timezone, now)
+    def _next_run(self, watch: Watch, now: datetime) -> dict[str, Any]:
+        """Próxima ejecución; ninguna, con el motivo en ``last_error``, si la expresión guardada no se puede planificar.
+
+        Pasa cuando la biblioteca de cron deja de aceptar una expresión que aceptó al crearla. Lanzar aquí dejaba la
+        ejecución sin registrar y, cada vez que caducaba el lease, se volvía a auditar y a avisar de lo mismo."""
+        try:
+            return {"next_run_at": self._schedule.next_after(watch.cron, watch.timezone, now)}
+        except Exception as exc:
+            logger.exception(
+                "vigilancia %s sin próxima ejecución: no se puede planificar el cron %r (%s)",
+                watch.id,
+                watch.cron,
+                watch.timezone,
+            )
+            error = f"no se puede planificar el cron {watch.cron!r} ({watch.timezone}): {exc}"
+            return {"next_run_at": None, "last_error": error}
 
     async def run(self, watch: Watch) -> WatchRun:
         now = self._clock.now()
@@ -78,9 +92,7 @@ class WatchRunner:
                 SYSTEM, watch.repository.full_name, watch.ref, watch.policy_name
             )
         except ApplicationError as exc:
-            failed = await self._record(
-                watch, (), last_run_at=now, last_error=exc.message, next_run_at=self._next_run(watch, now)
-            )
+            failed = await self._record(watch, (), now, last_error=exc.message)
             self._telemetry.watch_run(outcome="error")
             logger.warning("vigilancia %s fallida: %s", watch.id, exc.message)
             return WatchRun(failed, None, None, alerted=False, error=exc.message)
@@ -88,24 +100,19 @@ class WatchRunner:
         diff = compare(previous, audit)
         deliveries = await self._notify(watch, audit, diff) if diff.worsened else ()
         updated = await self._record(
-            watch,
-            deliveries,
-            last_run_at=now,
-            last_audit_id=audit.id,
-            last_verdict=audit.verdict,
-            last_error=None,
-            next_run_at=self._next_run(watch, now),
+            watch, deliveries, now, last_audit_id=audit.id, last_verdict=audit.verdict, last_error=None
         )
         alerted = any(d.status == "sent" for d in deliveries)
         self._telemetry.watch_run(outcome="alerted" if alerted else "ok")
         return WatchRun(updated, audit, diff, alerted=alerted, deliveries=deliveries)
 
-    async def _record(self, watch: Watch, deliveries: Sequence[Delivery], **result: Any) -> Watch:
+    async def _record(self, watch: Watch, deliveries: Sequence[Delivery], now: datetime, **result: Any) -> Watch:
         """Guarda el resultado de la ejecución sobre la vigilancia tal como está AHORA, no sobre la copia reservada.
 
         Una auditoría tarda segundos: si mientras tanto alguien pausó la vigilancia, escribir la copia de antes la
         reactivaba. Si la borró, no queda fila que actualizar ni a la que colgar las entregas (en Postgres, la clave
         ajena de ``deliveries`` hacía fallar la transacción)."""
+        result |= {"last_run_at": now, **self._next_run(watch, now)}
         async with self._uow() as uow:
             current = await uow.watches.get(watch.id)
             if current is None:

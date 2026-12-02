@@ -48,6 +48,9 @@ Comandos desde `/opt/depsentinel` en el servidor (`C="docker compose -f compose.
 2. Si el scheduler murió a mitad, el *lease* (`SCHEDULER_LEASE_MINUTES`, 15 por defecto) caduca y otra ejecución la
    retoma. Para liberarla antes:
    `$C exec postgres psql -U depsentinel -c "UPDATE watches SET locked_until = NULL WHERE id = '<id>'"`.
+3. `next_run_at: null` con `last_error` «no se puede planificar el cron…»: la expresión guardada ya no se acepta
+   (p. ej. tras actualizar croniter). El scheduler la deja sin próxima ejecución y lo registra como error con su id;
+   no vuelve a ejecutarse sola. Borrarla y crearla de nuevo con una expresión válida.
 
 ### Despliegue fallido
 `deploy.sh` ya hace rollback automático. Manual: `./rollback.sh` (a la anterior) o `./rollback.sh <imagen>`.
