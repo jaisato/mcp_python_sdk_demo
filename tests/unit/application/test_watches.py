@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -13,6 +14,8 @@ from depsentinel.domain.severity import Severity
 from tests.factories import ADMIN, READER, Harness, vuln
 
 HOOK = ("webhook", "https://hooks.example.com/depsentinel")
+# 31 de febrero: croniter 6.2.4 la da por válida (is_valid) y lanza al buscar la siguiente fecha.
+UNSCHEDULABLE = "0 0 31 2 *"
 
 
 @pytest.fixture
@@ -59,6 +62,11 @@ async def test_create_and_manage_watch(watched: Harness) -> None:
 async def test_invalid_watches(watched: Harness, kwargs: dict[str, object], message: str) -> None:
     with pytest.raises(InvalidInput, match=message):
         await watched.container.watches.create(ADMIN, "acme/webapp", **kwargs)  # type: ignore[arg-type]
+
+
+async def test_unschedulable_cron_is_rejected_on_create(watched: Harness) -> None:
+    with pytest.raises(InvalidInput):
+        await watched.container.watches.create(ADMIN, "acme/webapp", cron=UNSCHEDULABLE)
 
 
 async def test_watch_guards(watched: Harness) -> None:
@@ -142,6 +150,54 @@ async def test_scheduler_survives_unexpected_errors(watched: Harness, caplog: py
     with caplog.at_level(logging.ERROR):
         assert await watched.container.scheduler.tick() == []
     assert "error inesperado" in caplog.text
+
+
+@pytest.mark.parametrize("simulated", [True, False], ids=["next_after-raises", "croniter-rejects"])
+async def test_unschedulable_watch_runs_once_and_is_parked(
+    watched: Harness, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, simulated: bool
+) -> None:
+    """Si ``next_after`` lanza para una vigilancia ya guardada, la ejecución se registra y no se repite.
+
+    Quedaba sin registrar y, cada vez que caducaba el lease, se volvía a auditar y a avisar: 4 alertas en 4 ciclos."""
+    container = watched.container
+    schedule = container.scheduler._runner._schedule
+    broken = await container.watches.create(ADMIN, "acme/webapp", cron="0 6 * * *", channels=[HOOK])
+    healthy = await container.watches.create(ADMIN, "acme/webapp", cron="0 * * * *", channels=[HOOK])
+    if simulated:
+        next_after = schedule.next_after
+
+        def explode(cron: str, timezone: str, after: datetime) -> datetime:
+            if cron == broken.cron:
+                raise RuntimeError("boom")
+            return next_after(cron, timezone, after)
+
+        monkeypatch.setattr(schedule, "next_after", explode)
+    else:  # se guardó cuando la biblioteca aún la aceptaba
+        broken = replace(broken, cron=UNSCHEDULABLE)
+        watched.store.watches[broken.id] = broken
+
+    ran: list[str] = []
+    with caplog.at_level(logging.ERROR):
+        for _ in range(5):  # entre un ciclo y el siguiente caduca el lease de 15 minutos
+            ran += [run.watch.id for run in await container.scheduler.tick()]
+            watched.clock.advance(minutes=16)
+    assert ran.count(broken.id) == 1
+    assert ran.count(healthy.id) == 2  # la otra sigue a su hora: al crearla y en la hora en punto
+    assert [alert.watch_id for _, alert in watched.notifier.sent].count(broken.id) == 1
+    assert [d.status for d in await container.watches.deliveries(READER, broken.id)] == ["sent"]
+
+    parked = await container.watches.get(READER, broken.id)
+    assert parked.enabled and parked.next_run_at is None
+    assert parked.last_run_at is not None and parked.last_verdict is Verdict.FAIL
+    assert parked.last_error is not None and repr(broken.cron) in parked.last_error
+    assert broken.id in caplog.text and repr(broken.cron) in caplog.text
+
+    again = await container.watches.run_now(ADMIN, broken.id)  # a mano: audita, pero no repite la alerta
+    assert not again.alerted and again.watch.next_run_at is None
+    watched.repos.fail_with = NotFound("repositorio borrado")
+    failed = await container.watches.run_now(ADMIN, broken.id)
+    assert failed.error == "repositorio borrado" and failed.watch.next_run_at is None
+    assert failed.watch.last_error is not None and repr(broken.cron) in failed.watch.last_error
 
 
 async def test_pausing_or_deleting_during_a_run_is_respected(watched: Harness) -> None:

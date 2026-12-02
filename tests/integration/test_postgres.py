@@ -203,6 +203,9 @@ async def test_claim_due_skips_locked_rows_across_sessions(engine: AsyncEngine) 
         [released] = await unit.watches.claim_due(T0, 10, lease)
         assert released.id == ids[0] and released.last_verdict is Verdict.WARN
         assert [d.status for d in await unit.deliveries.list_for_watch(ids[0])] == ["sent"]
+        # Sin próxima ejecución (su cron no se puede planificar) no se reclama, aunque ya no tenga lease.
+        await unit.watches.update(replace(released, next_run_at=None))
+        assert await unit.watches.claim_due(T0, 10, lease) == []
         assert await unit.deliveries.list_for_watch("bad") == []
         assert await unit.watches.uses_policy("default") and not await unit.watches.uses_policy("ghost")
         assert len(await unit.watches.all()) == 4
