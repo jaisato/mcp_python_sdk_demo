@@ -12,7 +12,7 @@ dependencies = [
     # Cliente HTTP que usa el propio SDK; se reutiliza para GitHub, OSV, deps.dev y webhooks.
     "httpx2>=2.13.1",
     "fastapi>=0.143.1",
-    "uvicorn[standard]>=0.54.0",
+    "uvicorn[standard]>=0.55.0",
     "pydantic>=2.14.1",
     "pydantic-settings>=2.16.0",
     "sqlalchemy[asyncio]>=2.1.9",
