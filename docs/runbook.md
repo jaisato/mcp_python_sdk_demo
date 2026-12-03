@@ -89,6 +89,48 @@ dice lo que hacía (`*/15 * * * *`, `0 */6 * * *`, `0 6 * * *`...), que da las m
 El cron de una vigilancia no se puede editar, y la nueva parte sin auditoría previa: en su primera ejecución vuelve
 a avisar de los hallazgos que bloquean o avisan.
 
+### Postgres 19: un volumen de la 18 no arranca
+`compose.yaml`, `deploy/compose.prod.yaml`, la imagen de copias (`deploy/backup`) y el CI usan `postgres:19-alpine`.
+La imagen guarda los datos en `/var/lib/postgresql/<versión>/docker`: sobre un volumen creado con la 18, el
+contenedor de la 19 sale con código 1 («there appears to be PostgreSQL data in: /var/lib/postgresql/18/docker»),
+se reinicia en bucle y Compose lo da por `unhealthy`. No toca los datos: con `postgres:18-alpine` arrancan como antes.
+
+**Desarrollo.** Recrear el volumen (se pierden los datos locales; `make bootstrap` da otra API key):
+
+```bash
+make clean && make bootstrap
+```
+
+Con `make prod-local`: `make prod-local-down && docker volume rm depsentinel-prod_pgdata`.
+
+**Un servidor con datos.** Volcado con la 18 y restauración en la 19, con parada. Con la versión anterior todavía
+desplegada:
+
+```bash
+$C stop api scheduler
+$C exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > depsentinel-pg18.dump
+$C exec -T postgres pg_restore --list < depsentinel-pg18.dump | grep -c 'TABLE DATA'   # una por tabla: hoy, 7
+$C down                               # para todo; los volúmenes siguen
+docker volume rm depsentinel_pgdata   # solo con el volcado comprobado y copiado fuera del servidor
+```
+
+Desplegar la versión nueva (Actions → Deploy, o `./deploy.sh <imagen>`): Postgres 19 arranca con el volumen vacío y
+`migrate` crea el esquema. Después:
+
+```bash
+$C stop api scheduler
+$C exec -T postgres sh -c 'pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < depsentinel-pg18.dump
+$C run --rm migrate
+$C start api scheduler
+$C build backup && $C up -d backup    # deploy.sh no reconstruye la imagen de copias: seguiría con pg_dump 18
+$C exec backup backup.sh              # primera copia con la 19
+```
+
+Si se desplegó sin vaciar el volumen, `deploy.sh` falla en `migrate` («dependency failed to start») y su rollback
+tampoco levanta Postgres, porque `compose.prod.yaml` ya pide la 19. Volver a la 18 a mano y empezar por el volcado:
+`sed -i 's/postgres:19-alpine/postgres:18-alpine/' compose.prod.yaml && $C up -d --wait postgres`.
+
 ## Tareas periódicas
 
 ### Rotar una API key

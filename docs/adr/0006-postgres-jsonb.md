@@ -27,3 +27,8 @@ bloqueo de filas para el scheduler.
 
 - Escritura y lectura de una auditoría en una sola fila; listados rápidos por índices.
 - Cambios del modelo requieren mantener la compatibilidad del documento (`schema_version`).
+
+## Actualizaciones
+
+- 2026-12: Postgres 19 en desarrollo, CI, producción y la imagen de copias. La decisión no cambia; cómo pasar un
+  volumen de la 18 a la 19 está en [runbook.md](../runbook.md) («Postgres 19»).
