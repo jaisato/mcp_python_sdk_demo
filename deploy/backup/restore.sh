@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restaura un dump de S3. Destructivo: exige CONFIRM_RESTORE=yes y con api/scheduler parados.
 #   docker compose -f compose.prod.yaml stop api scheduler
-#   docker compose -f compose.prod.yaml run --rm -e CONFIRM_RESTORE=yes backup restore.sh prod/depsentinel-<fecha>.dump
+#   docker compose -f compose.prod.yaml exec -e CONFIRM_RESTORE=yes backup restore.sh prod/depsentinel-<fecha>.dump
 set -Eeuo pipefail
 
 log() {
@@ -36,8 +36,8 @@ main() {
   export AWS_SECRET_ACCESS_KEY="$BACKUP_S3_SECRET_ACCESS_KEY"
   export AWS_DEFAULT_REGION="${BACKUP_S3_REGION:-us-east-1}"
 
-  local dump_file
-  dump_file="$(mktemp /tmp/depsentinel-restore-XXXXXX.dump)"
+  # dump_file no es local: lo usa el trap EXIT, que se ejecuta ya fuera de main.
+  dump_file="$(mktemp /tmp/depsentinel-restore.dump.XXXXXX)"
   trap 'rm -f "$dump_file"' EXIT
 
   log "Descargando s3://$BACKUP_S3_BUCKET/$object_key"

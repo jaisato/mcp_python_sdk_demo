@@ -136,3 +136,4 @@ api con 2 workers, scheduler, migrate, Postgres en red interna, contenedores rea
 | El webhook se rechaza ("IP no pública") | Protección SSRF: usa una URL HTTPS pública, o `WEBHOOK_ALLOW_PRIVATE=true` solo en local. |
 | `permission denied` en bind mounts | La imagen dev usa tu UID/GID (`LOCAL_UID`/`LOCAL_GID` del Makefile); reconstruye con `make build`. |
 | Puerto 8090/5433 ocupado | Cambia el mapeo en `compose.yaml` o para el otro stack. |
+| `container depsentinel-postgres-1 is unhealthy` tras actualizar | El volumen es de Postgres 18 y la imagen ya es la 19: `make clean && make bootstrap` (borra los datos locales). Ver «Postgres 19» en [runbook.md](runbook.md). |

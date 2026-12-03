@@ -29,12 +29,15 @@ main() {
   export AWS_SECRET_ACCESS_KEY="$BACKUP_S3_SECRET_ACCESS_KEY"
   export AWS_DEFAULT_REGION="${BACKUP_S3_REGION:-us-east-1}"
 
-  local timestamp prefix dump_file object_key retention_days cutoff_epoch
+  # dump_file no es local: el trap EXIT se ejecuta al salir del script, ya fuera de main, y con "set -u" una
+  # variable local daba "unbound variable" (salida 1 tras un backup correcto y el volcado temporal sin borrar).
+  local timestamp prefix object_key retention_days cutoff_epoch
   timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
   prefix="${BACKUP_PREFIX:-prod}"
   prefix="${prefix#/}"
   prefix="${prefix%/}"
-  dump_file="$(mktemp "/tmp/depsentinel-${timestamp}-XXXXXX.dump")"
+  # El mktemp de BusyBox (la imagen es Alpine) exige que la plantilla termine en XXXXXX.
+  dump_file="$(mktemp "/tmp/depsentinel-${timestamp}.dump.XXXXXX")"
   object_key="${prefix}/depsentinel-${timestamp}.dump"
   retention_days="${BACKUP_RETENTION_DAYS:-14}"
   cutoff_epoch="$(date -u -d "@$(( $(date -u +%s) - retention_days * 86400 ))" +%s)"

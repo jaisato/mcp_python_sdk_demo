@@ -33,7 +33,7 @@ flowchart LR
     api["api<br/>FastAPI + MCP (uvicorn x2)"]
     sch["scheduler<br/>watchlist"]
     mig["migrate<br/>alembic (one-shot)"]
-    pg[("Postgres 18<br/>audits JSONB, watches, keys, caché")]
+    pg[("Postgres 19<br/>audits JSONB, watches, keys, caché")]
     bk["backup<br/>pg_dump diario a S3"]
   end
   cli["CLI depsentinel<br/>(memoria, sin BD)"]

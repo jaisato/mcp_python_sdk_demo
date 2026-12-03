@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx2
 import pytest
@@ -282,6 +282,22 @@ async def test_watches_api(api: Api) -> None:
     )
     assert (await api.http.delete(f"/api/v1/watches/{watch_id}", headers=api.admin)).status_code == 204
     is_problem(await api.http.get(f"/api/v1/watches/{watch_id}", headers=api.reader), 404)
+
+
+async def test_enabling_an_unschedulable_watch_is_a_client_error(api: Api) -> None:
+    """Activar una vigilancia cuyo cron guardado ya no se puede planificar daba 500: es un 422 y no la modifica."""
+    created = await api.http.post("/api/v1/watches", headers=api.admin, json={"repository": "acme/webapp"})
+    url = f"/api/v1/watches/{created.json()['id']}"
+    assert (await api.http.patch(url, headers=api.admin, json={"enabled": False})).status_code == 200
+    stored = api.harness.store.watches
+    [key] = stored
+    # Se guardó con croniter 6.2.4, que la aceptaba; la 7.0.0 no encuentra ninguna fecha (31/5 en febrero).
+    stored[key] = before = replace(stored[key], cron="0 0 31/5 2 *")
+
+    body = is_problem(await api.http.patch(url, headers=api.admin, json={"enabled": True}), 422, "invalid_input")
+    assert "no se puede planificar el cron '0 0 31/5 2 *' (UTC)" in str(body["detail"])
+    assert stored[key] == before
+    assert (await api.http.patch(url, headers=api.admin, json={"enabled": False})).status_code == 200  # pausar, sí
 
 
 async def test_api_keys_api(api: Api) -> None:
