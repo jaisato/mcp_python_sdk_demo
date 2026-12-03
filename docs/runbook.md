@@ -149,10 +149,12 @@ Coordinar con los receptores (aceptar ambos secretos durante la ventana), cambia
 - Restaurar (destructivo):
   ```bash
   $C stop api scheduler
-  $C run --rm -e CONFIRM_RESTORE=yes backup restore.sh prod/depsentinel-20261011T031500Z.dump
+  $C exec -e CONFIRM_RESTORE=yes backup restore.sh prod/depsentinel-20261011T031500Z.dump
   $C start api scheduler
   ```
 - Probar la restauración al menos trimestralmente en un entorno aparte.
+- `deploy.sh` no reconstruye la imagen de copias. Tras un cambio en `backup/` (scripts o versión de Postgres):
+  `$C build backup && $C up -d backup`.
 
 ### Purgar la caché de fuentes externas
 El scheduler purga las entradas caducadas cada hora. Forzar todo: `TRUNCATE upstream_cache;`.
