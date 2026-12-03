@@ -131,7 +131,13 @@ class WatchService:
             watch = await uow.watches.get(watch_id.strip())
             if watch is None:
                 raise NotFound(f"no existe la vigilancia {watch_id!r}")
-            next_run = self._schedule.next_after(watch.cron, watch.timezone, now) if enabled else watch.next_run_at
+            try:
+                next_run = self._schedule.next_after(watch.cron, watch.timezone, now) if enabled else watch.next_run_at
+            except ValueError as exc:  # la biblioteca de cron ya no acepta la expresión guardada: no se toca nada
+                raise InvalidInput(
+                    f"no se puede planificar el cron {watch.cron!r} ({watch.timezone}): {exc}; "
+                    "borra la vigilancia y créala de nuevo con una expresión válida"
+                ) from None
             updated = replace(watch, enabled=enabled, next_run_at=next_run)
             await uow.watches.update(updated)
             await uow.commit()
