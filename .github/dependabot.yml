@@ -25,6 +25,9 @@ updates:
           - minor
           - patch
 
+  # Imágenes: un grupo abarca todos los directorios de la entrada, así que la misma subida llega en una PR por
+  # ecosistema y no en una por fichero. Las mayores van en su propio grupo: una imagen con estado (Postgres) no se
+  # sube sin migrar los datos (docs/runbook.md) y no debe retener los parches del mes.
   - package-ecosystem: docker
     directories:
       - /
@@ -33,6 +36,14 @@ updates:
       interval: monthly
     labels:
       - dependencies
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+      major:
+        update-types:
+          - major
 
   - package-ecosystem: docker-compose
     directories:
@@ -42,3 +53,11 @@ updates:
       interval: monthly
     labels:
       - dependencies
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+      major:
+        update-types:
+          - major
