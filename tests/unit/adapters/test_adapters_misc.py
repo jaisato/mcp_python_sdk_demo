@@ -484,6 +484,43 @@ def test_cron_calculator() -> None:
     assert calc.next_after("0 6 * * *", "Europe/Madrid", NOW) == datetime(2026, 10, 2, 4, 0, tzinfo=UTC)
 
 
+# Lo que cambió croniter 7.0.0 respecto a la 6.2.4 (ver docs/runbook.md). Si otra subida lo mueve, que se vea aquí.
+@pytest.mark.parametrize(
+    ("cron", "expected"),
+    [
+        # Un paso que empieza en el máximo del campo es solo ese valor; la 6.2.4 lo leía como «*/n».
+        ("59/15 * * * *", ["2026-10-01 08:59", "2026-10-01 09:59", "2026-10-01 10:59"]),
+        ("0 23/6 * * *", ["2026-10-01 23:00", "2026-10-02 23:00", "2026-10-03 23:00"]),
+        ("0 6 * * 6/1", ["2026-10-03 06:00", "2026-10-10 06:00", "2026-10-17 06:00"]),  # solo sábados
+        ("0 0 1 12/3 *", ["2026-12-01 00:00", "2027-12-01 00:00", "2028-12-01 00:00"]),
+        # Día 31 o domingo, en febrero: los domingos. La 6.2.4 la rechazaba.
+        ("0 0 31 2 0", ["2027-02-07 00:00", "2027-02-14 00:00", "2027-02-21 00:00"]),
+    ],
+)
+def test_cron_schedules_pinned_to_croniter_7(cron: str, expected: list[str]) -> None:
+    calc = CronScheduleCalculator(min_interval=timedelta(minutes=15))
+    calc.validate(cron, "UTC")
+    runs = [NOW]
+    for _ in expected:
+        runs.append(calc.next_after(cron, "UTC", runs[-1]))
+    assert [f"{run:%Y-%m-%d %H:%M}" for run in runs[1:]] == expected
+
+
+@pytest.mark.parametrize(
+    "cron",
+    ["0 0 31/5 2 *", "٥ * * * *", "5 * * * *"],
+    ids=["day-31-step-in-february", "arabic-indic-digit", "no-break-space"],
+)
+def test_cron_rejected_by_croniter_7(cron: str) -> None:
+    """La 6.2.4 las aceptaba. Las dos llamadas lanzan ``ValueError``: el alta responde 422 y, si ya estaba guardada,
+    el scheduler la deja sin próxima ejecución y activarla responde 422."""
+    calc = CronScheduleCalculator(min_interval=timedelta(minutes=15))
+    with pytest.raises(ValueError):
+        calc.validate(cron, "UTC")
+    with pytest.raises(ValueError):
+        calc.next_after(cron, "UTC", NOW)
+
+
 def test_policy_codec() -> None:
     builtin = load_builtin_policies()
     assert set(builtin) == {"default", "strict"}

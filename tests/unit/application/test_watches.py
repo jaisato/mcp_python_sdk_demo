@@ -14,7 +14,7 @@ from depsentinel.domain.severity import Severity
 from tests.factories import ADMIN, READER, Harness, vuln
 
 HOOK = ("webhook", "https://hooks.example.com/depsentinel")
-# 31 de febrero: croniter 6.2.4 la da por válida (is_valid) y lanza al buscar la siguiente fecha.
+# 31 de febrero: croniter (6.2.4 y 7.0.0) la da por válida (is_valid) y lanza al buscar la siguiente fecha.
 UNSCHEDULABLE = "0 0 31 2 *"
 
 
