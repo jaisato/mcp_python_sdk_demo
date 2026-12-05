@@ -5,6 +5,27 @@ Las entradas de cada versión las genera **release-please** a partir de los Conv
 
 ## Historial previo a release-please
 
+## [2.0.2](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v2.0.1...depsentinel-v2.0.2) (2026-12-03)
+
+
+### 🐛 Correcciones
+
+* **api:** expires_at y before sin zona horaria dan 422 en vez de un error interno ([5d2aa9b](https://github.com/jaisato/mcp_python_sdk_demo/commit/5d2aa9be5990a247082f121bfece105c17a178bc))
+* **github:** acotar retry_after a un día para que un x-ratelimit-reset absurdo no acabe en 500 ([0c9c76d](https://github.com/jaisato/mcp_python_sdk_demo/commit/0c9c76d4657d0df8991467e92eaafdebf22bdac1))
+* **github:** seguir las redirecciones de un repositorio renombrado o transferido (+1) ([#28](https://github.com/jaisato/mcp_python_sdk_demo/issues/28)) [skip ci] ([a0373c9](https://github.com/jaisato/mcp_python_sdk_demo/commit/a0373c9dd1eb5fc59ca4cee7e8587cc72e71a6d3))
+* **http:** Retry-After, x-ratelimit-reset y CWE con dígitos no ASCII ya no lanzan ValueError ([ccad4f1](https://github.com/jaisato/mcp_python_sdk_demo/commit/ccad4f155e73559f892b83dce501dc420fc99c61))
+* **http:** una fecha Retry-After con un año absurdo ya no rompe el reintento con OverflowError ([aa44aa7](https://github.com/jaisato/mcp_python_sdk_demo/commit/aa44aa79d2a603806d6c3320fe5634cd9e835387))
+* **notify:** el envío de alertas se conecta a la IP validada (DNS rebinding) ([69788c9](https://github.com/jaisato/mcp_python_sdk_demo/commit/69788c91639caa5f18ec7fd93d58dd081ff03455))
+* **notify:** el envío fijado a la IP no reutiliza conexiones entre destinos y elige la IP que prefiere el sistema ([9d42048](https://github.com/jaisato/mcp_python_sdk_demo/commit/9d420486197146f0553af3266c48cdb2041ad39d))
+* **notify:** el envío pasa a la siguiente IP validada si no logra conectar ([d0827f2](https://github.com/jaisato/mcp_python_sdk_demo/commit/d0827f27e43858585a752e3ec831a7a7ec5ce280))
+* **notify:** la protección SSRF mira también la IPv4 de una dirección IPv4-compatible (::/96) ([7bb4991](https://github.com/jaisato/mcp_python_sdk_demo/commit/7bb4991331a10cfc59063542649a7285c32b51fd))
+* **parsers:** un manifiesto con otra forma es un aviso, no un fallo de toda la auditoría (+2) ([#29](https://github.com/jaisato/mcp_python_sdk_demo/issues/29)) [skip ci] ([c5257ed](https://github.com/jaisato/mcp_python_sdk_demo/commit/c5257ed8658183f1c70186ca418c0509e475553e))
+* **policy:** normalizar allow/deny como las licencias de los paquetes (deny: [GPL-3.0] ya bloquea) ([2a86eea](https://github.com/jaisato/mcp_python_sdk_demo/commit/2a86eea8fc049efc2c6014041364f3819ab506a4))
+* **policy:** una excepción caducada ya no tapa a otra vigente y la caducidad con hora no rompe la auditoría ([b369ebd](https://github.com/jaisato/mcp_python_sdk_demo/commit/b369ebd28bd08120eee56a32900530c5485ee990))
+* **watches,backup:** croniter 7 y Postgres 19; un cron no planificable da 422 y las copias vuelven a ejecutarse ([#41](https://github.com/jaisato/mcp_python_sdk_demo/issues/41)) [skip ci] ([6eb2c70](https://github.com/jaisato/mcp_python_sdk_demo/commit/6eb2c700dee7ac3712fadf9a1aeacc88de07e33b))
+* **watches:** una ejecución ya no reactiva una vigilancia pausada ni falla si se borró mientras auditaba ([4326ee6](https://github.com/jaisato/mcp_python_sdk_demo/commit/4326ee6de84c99caebe825f7fa5901a9d5fa3045))
+* **watches:** una vigilancia cuyo cron ya no se puede planificar no se vuelve a auditar ni a avisar en cada ciclo ([#40](https://github.com/jaisato/mcp_python_sdk_demo/issues/40)) [skip ci] ([360cd80](https://github.com/jaisato/mcp_python_sdk_demo/commit/360cd808856acaeb18a3511f2ce355f4a4e9af00))
+
 ## [2.0.1](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v2.0.0...depsentinel-v2.0.1) (2026-10-26)
 
 
