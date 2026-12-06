@@ -5,6 +5,13 @@ Las entradas de cada versión las genera **release-please** a partir de los Conv
 
 ## Historial previo a release-please
 
+## [2.0.3](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v2.0.2...depsentinel-v2.0.3) (2026-12-06)
+
+
+### 🐛 Correcciones
+
+* **http:** una respuesta ilegible (DecodingError) es un UpstreamError y no repite alertas cada 15 minutos (+2) ([#48](https://github.com/jaisato/mcp_python_sdk_demo/issues/48)) ([f59f8c1](https://github.com/jaisato/mcp_python_sdk_demo/commit/f59f8c125562ab9bb123d4b90e7d274474b78914))
+
 ## [2.0.2](https://github.com/jaisato/mcp_python_sdk_demo/compare/depsentinel-v2.0.1...depsentinel-v2.0.2) (2026-12-03)
 
 
