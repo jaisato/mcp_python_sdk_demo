@@ -121,6 +121,13 @@ class Retrier:
                     ) from exc
                 await self._sleep(self._delay(attempt))
                 continue
+            except httpx2.HTTPError as exc:
+                # El destino contestó, pero la respuesta no se puede leer: un ``Content-Encoding`` que no
+                # corresponde al cuerpo da DecodingError, que no es un TransportError. Salía del puerto como una
+                # excepción de httpx2 (500 en la API) y, al enviar una alerta, sin registrar la ejecución de la
+                # vigilancia: al caducar el lease se volvía a auditar y a avisar por los canales anteriores. No se
+                # reintenta: la petición ya llegó y un POST repetido duplicaría la alerta.
+                raise UpstreamError(source, f"respuesta ilegible ({type(exc).__name__})") from exc
             if response.status_code in RETRY_STATUSES and attempt < self.attempts:
                 await self._sleep(self._delay(attempt, response))
                 continue
