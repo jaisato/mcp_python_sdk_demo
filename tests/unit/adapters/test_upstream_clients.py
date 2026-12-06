@@ -167,6 +167,21 @@ async def test_retrier_gives_up() -> None:
         Retrier(attempts=0)
 
 
+async def test_retrier_maps_unreadable_responses_without_retrying() -> None:
+    # Un Content-Encoding que no corresponde al cuerpo da DecodingError, que no es un TransportError: salía del
+    # puerto como excepción de httpx2. El destino ya contestó, así que no se repite (un POST duplicaría la alerta).
+    calls: list[int] = []
+
+    def broken_gzip(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        return httpx2.Response(200, headers={"content-encoding": "gzip"}, content=b"esto no es gzip")
+
+    async with mock_client(broken_gzip) as client:
+        with pytest.raises(UpstreamError, match=r"respuesta ilegible \(DecodingError\)"):
+            await RETRIER.send(client, "POST", "/x", source="test", content=b"{}")
+    assert len(calls) == 1
+
+
 def test_json_body_rejects_html() -> None:
     with pytest.raises(UpstreamError, match="no JSON"):
         json_body(httpx2.Response(200, text="<html>"), "x")

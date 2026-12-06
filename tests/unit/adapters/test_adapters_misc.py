@@ -460,6 +460,24 @@ async def test_send_tries_a_bounded_number_of_addresses() -> None:
     assert [request.url.host for request in requests] == many[:4]
 
 
+async def test_send_reports_an_unreadable_response_as_a_failed_delivery() -> None:
+    # Antes salía DecodingError (no UpstreamError): WatchRunner no registraba la ejecución y, al caducar el lease,
+    # volvía a auditar y a avisar por los canales anteriores cada 15 minutos.
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, headers={"content-encoding": "gzip"}, content=b"esto no es gzip")
+
+    guard = UrlGuard(resolver=resolver({"hooks.example.com": TWO_ADDRESSES}))
+    async with build_client(transport=httpx2.MockTransport(handler)) as client:
+        notifier = ChannelNotifier(client, Retrier(attempts=2, sleep=no_sleep), guard, signing_secret="s")
+        with pytest.raises(UpstreamError, match="DecodingError"):
+            await notifier.send(Channel(ChannelKind.WEBHOOK, "https://hooks.example.com/h"), make_alert())
+
+    assert [request.url.host for request in requests] == TWO_ADDRESSES[:1]
+
+
 async def test_send_rechecks_destination() -> None:
     guard = UrlGuard(resolver=resolver({"evil.example": ["127.0.0.1"]}))
     async with build_client(transport=httpx2.MockTransport(lambda r: httpx2.Response(200))) as client:
