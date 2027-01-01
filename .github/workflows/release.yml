@@ -121,7 +121,7 @@ jobs:
     steps:
       - name: Crear o actualizar la release PR
         id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           # Requiere "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General).
           # Con GITHUB_TOKEN, el tag que crea no dispara otros workflows; por eso el job `image` se encadena
