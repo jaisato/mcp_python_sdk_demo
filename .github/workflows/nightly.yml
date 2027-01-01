@@ -53,7 +53,7 @@ jobs:
       - name: pip-audit
         run: |
           uv export --frozen --no-dev --no-emit-project --format requirements-txt > /tmp/req.txt
-          uvx pip-audit -r /tmp/req.txt --strict --disable-pip
+          python3 tools/pip_audit_gate.py /tmp/req.txt
 
       - name: DepSentinel con la política estricta (informativo)
         run: |
